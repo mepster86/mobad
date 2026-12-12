@@ -71,6 +71,26 @@ class Manager:
                 except Exception as e:
                     self.log(f"Macro clock error: {e!r}")
 
+    def _inputplumber_guard(self):
+        from . import inputplumber
+        next_check = 0.0
+        present = False
+        while not self.stop_evt.wait(2.0):
+            if not self.cfg.get("release_from_inputplumber", True) or self.virtual is None:
+                continue
+            now = time.monotonic()
+            if now >= next_check:  # is InputPlumber on the bus at all? re-check now and then
+                present = inputplumber.available()
+                next_check = now + 30
+            if not present:
+                continue
+            try:
+                inputplumber.release(self.log)
+            except Exception as e:  # noqa: BLE001 - never let this take the service down
+                self.log(f"InputPlumber check failed: {e}")
+                next_check = now + 30
+                present = False
+
     def macro_record(self, action):
         with self.proc_lock:
             steps = self.processor.record("start" if action == "start" else "stop")
@@ -410,6 +430,7 @@ class Manager:
             self.log("WARNING: not running as root - USB/uhid/uinput access will fail")
         threading.Thread(target=self._uevents, daemon=True).start()
         threading.Thread(target=self._macro_clock, daemon=True).start()
+        threading.Thread(target=self._inputplumber_guard, daemon=True).start()
         port = int(self.cfg.get("web_port", 8765))
         threading.Thread(target=serve, args=(self, port), daemon=True).start()
         self.log(f"Settings UI: http://127.0.0.1:{port}")

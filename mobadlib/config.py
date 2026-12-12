@@ -36,6 +36,7 @@ DEFAULTS = {
     ],
     "xinput_recovery_resets": 2,    # try USB resets to coax the D1 back into Switch mode
     "reset_on_stall": True,
+    "release_from_inputplumber": True,  # stop InputPlumber re-exposing the virtual pad as an Xbox pad
     "learned_ports": [],
     "web_port": 8765,
     "virtual_mac": None,

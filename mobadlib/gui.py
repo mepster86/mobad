@@ -486,7 +486,7 @@ class Window(Adw.ApplicationWindow):
             chipbox.append(c)
         top.append(chipbox)
         row = Gtk.Box(spacing=18)
-        self.pad = Gtk.DrawingArea(hexpand=True, content_height=380, content_width=520)
+        self.pad = Gtk.DrawingArea(hexpand=True, content_height=440, content_width=545)
         self.pad.set_draw_func(self.draw_pad)
         row.append(self.pad)
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=300)
@@ -815,6 +815,10 @@ class Window(Adw.ApplicationWindow):
         g.add(self.spin_row("XInput-mode recovery resets", "If the D1 boots as an Xbox pad, reset it this many "
                                                            "times to get Switch mode back",
                             ("xinput_recovery_resets",), 0, 5))
+        g.add(self.switch_row("Keep InputPlumber off the controller",
+                              "If InputPlumber takes over the virtual controller (it shows up in games as an Xbox "
+                              "pad), release it. Other controllers are left to InputPlumber.",
+                              ("release_from_inputplumber",)))
         page.add(g)
         return page
 

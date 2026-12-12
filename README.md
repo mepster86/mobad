@@ -90,6 +90,11 @@ the service.
 ## Notes and limits
 
 - Only one controller is supported (the first matching adapter).
+- **InputPlumber** (Bazzite's controller service) can take over every gamepad when its "manage all
+  devices" setting is on, which OpenGamepadUI switches on when it starts. It would then show mobad's
+  Pro Controller to games as an Xbox pad, without gyro. mobad watches for this and releases just its
+  own controller, leaving InputPlumber to manage any others (Output → Reliability → *Keep InputPlumber
+  off the controller*).
 - While mobad runs, a **wired genuine Pro Controller** on 057e:2009 is also taken over and re-exposed
   through the virtual pad. Untick the Switch rule on the Adapter tab if you don't want that.
 - The service's JSON API (which the app uses) only listens on localhost, port 8765 by default.

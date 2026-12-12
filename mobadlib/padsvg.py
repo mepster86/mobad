@@ -1,54 +1,112 @@
-"""The controller picture (a white Chitu 2 Pro HD-style pad) as SVG, coloured to match live input."""
+"""The controller picture: a white Mobapad Chitu 2 Pro HD, coloured to match live input.
+
+Drawn in the coordinates of a 1080x871 front photo of the controller, so positions match the real pad.
+"""
 
 ACCENT = "#e6002d"
 
-_BASE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400">
+_BASE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 871">
 <defs>
- <linearGradient id="shell" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".7" stop-color="#eef0f3"/><stop offset="1" stop-color="#dde1e6"/></linearGradient>
- <filter id="drop" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#000" flood-opacity=".45"/></filter>
+ <linearGradient id="plate" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#ffffff"/><stop offset=".75" stop-color="#f6f7f9"/><stop offset="1" stop-color="#eceef2"/>
+ </linearGradient>
+ <linearGradient id="grip" x1="0" y1="0" x2="0" y2="1">
+  <stop offset="0" stop-color="#eef0f4"/><stop offset="1" stop-color="#dde0e7"/>
+ </linearGradient>
+ <radialGradient id="capg" cx=".45" cy=".4" r=".65">
+  <stop offset="0" stop-color="#f3f4f6"/><stop offset="1" stop-color="#d9dce1"/>
+ </radialGradient>
+ <filter id="drop" x="-10%" y="-10%" width="120%" height="125%">
+  <feDropShadow dx="0" dy="10" stdDeviation="14" flood-color="#000" flood-opacity=".45"/>
+ </filter>
 </defs>
 <style>
- .key{fill:#e9ebef;stroke:#b9bfc9;stroke-width:1.2}
- .lbl{font-family:sans-serif;font-weight:600;font-size:13px;fill:#6b7280;text-anchor:middle;dominant-baseline:central}
- .s{font-size:9px}
- .well{fill:#dfe2e7;stroke:#c3c8d0}
- .cap{fill:#3a3f48;stroke:#22262c;stroke-width:1.5}
- .capin{fill:#4a505a}
- .glyph{fill:#6b7280}
- .led{fill:#cdd1d8}
+ .key{fill:#eff1f4;stroke:#c9cdd4;stroke-width:2.5}
+ .shoulder{fill:#e4e7ec;stroke:#c4c9d1;stroke-width:2.5}
+ .lbl{font-family:sans-serif;font-weight:500;font-size:40px;fill:#7d838d;text-anchor:middle;dominant-baseline:central}
+ .s{font-size:24px;font-weight:600}
+ .glyph{fill:none;stroke:#7d838d;stroke-width:4;stroke-linecap:round;stroke-linejoin:round}
+ .glyphf{fill:#7d838d}
+ .ring{fill:#f7f8fa;stroke:#d5d9df;stroke-width:2.5}
+ .well{fill:#e2e5ea}
+ .cap{fill:url(#capg);stroke:#bfc4cc;stroke-width:2.5}
+ .knurl{fill:none;stroke:#c2c7cf;stroke-width:9;stroke-dasharray:2.5 2.5}
+ .top{fill:#eceef1;stroke:#d3d7dd;stroke-width:2}
+ .recess{fill:#3a3d44;stroke:#3a3d44;stroke-width:9;stroke-linejoin:round}
+ .led{stroke:#2b2f36;stroke-width:8;stroke-linecap:round}
+ .inert{fill:#f2f3f6;stroke:#c9cdd4;stroke-width:2.5}
  @DYNAMIC@
 </style>
-<path id="k_ZL" class="key" d="M92 74 C100 40 140 28 200 34 L204 66 Z"/><text id="t_ZL" class="lbl s" x="150" y="46">ZL</text>
-<path id="k_ZR" class="key" d="M508 74 C500 40 460 28 400 34 L396 66 Z"/><text id="t_ZR" class="lbl s" x="450" y="46">ZR</text>
-<path id="k_L" class="key" d="M70 100 C80 70 120 56 210 58 L212 76 C150 76 110 84 70 100 Z"/><text id="t_L" class="lbl s" x="130" y="69">L</text>
-<path id="k_R" class="key" d="M530 100 C520 70 480 56 390 58 L388 76 C450 76 490 84 530 100 Z"/><text id="t_R" class="lbl s" x="470" y="69">R</text>
-<path fill="url(#shell)" stroke="#c9ced6" stroke-width="1.5" filter="url(#drop)" d="M150 72 Q300 60 450 72 C520 78 562 112 576 172 C594 252 590 338 546 364 C506 386 470 362 450 322 C430 286 410 272 380 272 L220 272 C190 272 170 286 150 322 C130 362 94 386 54 364 C10 338 6 252 24 172 C38 112 80 78 150 72 Z"/>
-<path fill="#f7f8fa" opacity=".55" d="M150 86 Q300 76 450 86 C505 92 540 118 552 170 C560 210 560 240 556 262 L44 262 C40 240 40 210 48 170 C60 118 95 92 150 86 Z"/>
-<circle class="well" cx="172" cy="148" r="40"/>
-<g transform="translate(@LX@ @LY@)"><circle id="k_LS" class="cap" cx="172" cy="148" r="27"/><circle class="capin" cx="172" cy="148" r="19"/></g>
-<g transform="translate(232 222)">
- <circle class="well" r="40"/>
- <path id="k_UP" class="key" d="M-11 -11 L-11 -34 Q0 -38 11 -34 L11 -11 Z"/><path id="t_UP" class="glyph" d="M-5 -24 L5 -24 L0 -30 Z"/>
- <path id="k_DOWN" class="key" d="M-11 11 L-11 34 Q0 38 11 34 L11 11 Z"/><path id="t_DOWN" class="glyph" d="M-5 24 L5 24 L0 30 Z"/>
- <path id="k_LEFT" class="key" d="M-11 -11 L-34 -11 Q-38 0 -34 11 L-11 11 Z"/><path id="t_LEFT" class="glyph" d="M-24 -5 L-24 5 L-30 0 Z"/>
- <path id="k_RIGHT" class="key" d="M11 -11 L34 -11 Q38 0 34 11 L11 11 Z"/><path id="t_RIGHT" class="glyph" d="M24 -5 L24 5 L30 0 Z"/>
- <rect x="-11" y="-11" width="22" height="22" fill="#e9ebef"/>
+
+<!-- triggers (back) and bumpers (front), peeking above the shell -->
+<path id="k_ZL" class="shoulder" d="M140 120 C150 50 230 18 350 22 L356 80 Z"/>
+<text id="t_ZL" class="lbl s" x="262" y="44">ZL</text>
+<path id="k_ZR" class="shoulder" d="M940 120 C930 50 850 18 730 22 L724 80 Z"/>
+<text id="t_ZR" class="lbl s" x="818" y="44">ZR</text>
+<path id="k_L" class="shoulder" d="M84 190 C96 110 170 60 352 54 L356 98 C240 98 150 124 100 182 Z"/>
+<text id="t_L" class="lbl s" x="222" y="71">L</text>
+<path id="k_R" class="shoulder" d="M996 190 C984 110 910 60 728 54 L724 98 C840 98 930 124 980 182 Z"/>
+<text id="t_R" class="lbl s" x="858" y="71">R</text>
+
+<!-- shell: matte grips, glossy face plate -->
+<path fill="url(#grip)" stroke="#c8ccd4" stroke-width="2.5" filter="url(#drop)" d="M225 90 C420 78 660 78 855 90 C950 96 1000 150 1010 240 C1030 400 1048 570 1040 700 C1032 790 980 830 930 815 C880 800 850 740 810 680 C780 640 740 630 700 630 L380 630 C340 630 300 640 270 680 C230 740 200 800 150 815 C100 830 48 790 40 700 C32 570 50 400 70 240 C80 150 130 96 225 90 Z"/>
+
+<path fill="url(#plate)" stroke="#d8dbe1" stroke-width="2" d="M200 100 C400 86 680 86 880 100 C950 108 985 150 992 230 C1000 330 990 420 960 500 C930 570 880 622 780 630 L300 630 C200 622 150 570 120 500 C90 420 80 330 88 230 C95 150 130 108 200 100 Z"/>
+
+<!-- left stick -->
+<circle class="ring" cx="228" cy="268" r="96"/>
+<circle class="well" cx="228" cy="268" r="74"/>
+<g transform="translate(@LX@ @LY@)">
+ <circle id="k_LS" class="cap" cx="228" cy="268" r="68"/>
+ <circle class="knurl" cx="228" cy="268" r="62"/>
+ <circle class="top" cx="228" cy="268" r="50"/>
 </g>
-<circle class="well" cx="428" cy="148" r="48" opacity=".6"/>
-<circle id="k_X" class="key" cx="428" cy="116" r="15"/><text id="t_X" class="lbl" x="428" y="116">X</text>
-<circle id="k_A" class="key" cx="460" cy="148" r="15"/><text id="t_A" class="lbl" x="460" y="148">A</text>
-<circle id="k_B" class="key" cx="428" cy="180" r="15"/><text id="t_B" class="lbl" x="428" y="180">B</text>
-<circle id="k_Y" class="key" cx="396" cy="148" r="15"/><text id="t_Y" class="lbl" x="396" y="148">Y</text>
-<circle class="well" cx="368" cy="222" r="40"/>
-<g transform="translate(@RX@ @RY@)"><circle id="k_RS" class="cap" cx="368" cy="222" r="27"/><circle class="capin" cx="368" cy="222" r="19"/></g>
-<rect id="k_MINUS" class="key" x="246" y="110" width="22" height="9" rx="4"/>
-<path id="k_PLUS" class="key" d="M347 104 h8 v7 h7 v8 h-7 v7 h-8 v-7 h-7 v-8 h7 Z"/>
-<rect id="k_CAPTURE" class="key" x="264" y="146" width="18" height="18" rx="4"/><circle id="t_CAPTURE" cx="273" cy="155" r="4.5" fill="#9aa1ad"/>
-<circle id="k_HOME" class="key" cx="327" cy="155" r="11"/><path id="t_HOME" d="M321 157 L327 150 L333 157 L333 161 L321 161 Z" fill="#9aa1ad"/>
-<rect id="led0" class="led" x="276" y="250" width="8" height="4" rx="1.5"/><rect id="led1" class="led" x="288" y="250" width="8" height="4" rx="1.5"/>
-<rect id="led2" class="led" x="300" y="250" width="8" height="4" rx="1.5"/><rect id="led3" class="led" x="312" y="250" width="8" height="4" rx="1.5"/>
+
+<!-- right stick -->
+<circle class="ring" cx="705" cy="447" r="96"/>
+<circle class="well" cx="705" cy="447" r="74"/>
+<g transform="translate(@RX@ @RY@)">
+ <circle id="k_RS" class="cap" cx="705" cy="447" r="68"/>
+ <circle class="knurl" cx="705" cy="447" r="62"/>
+ <circle class="top" cx="705" cy="447" r="50"/>
+</g>
+
+<!-- d-pad: one cross in a dark recess, each direction lights up separately -->
+<path class="recess" d="M357 366 H419 V429 H482 V491 H419 V554 H357 V491 H294 V429 H357 Z"/>
+<path id="k_UP" class="key" d="M357 430 V374 a8 8 0 0 1 8 -8 h46 a8 8 0 0 1 8 8 V430 Z"/>
+<path id="k_DOWN" class="key" d="M357 490 V546 a8 8 0 0 0 8 8 h46 a8 8 0 0 0 8 -8 V490 Z"/>
+<path id="k_LEFT" class="key" d="M358 429 H302 a8 8 0 0 0 -8 8 v46 a8 8 0 0 0 8 8 H358 Z"/>
+<path id="k_RIGHT" class="key" d="M418 429 H474 a8 8 0 0 1 8 8 v46 a8 8 0 0 1 -8 8 H418 Z"/>
+<rect x="356" y="428" width="64" height="64" fill="#eff1f4"/>
+<path id="t_UP" class="glyphf" d="M381 392 L395 392 L388 381 Z"/>
+<path id="t_DOWN" class="glyphf" d="M381 528 L395 528 L388 539 Z"/>
+<path id="t_LEFT" class="glyphf" d="M320 453 L320 467 L309 460 Z"/>
+<path id="t_RIGHT" class="glyphf" d="M456 453 L456 467 L467 460 Z"/>
+
+<!-- face buttons -->
+<circle id="k_X" class="key" cx="840" cy="200" r="37"/><text id="t_X" class="lbl" x="840" y="201">X</text>
+<circle id="k_Y" class="key" cx="765" cy="277" r="37"/><text id="t_Y" class="lbl" x="765" y="278">Y</text>
+<circle id="k_A" class="key" cx="915" cy="280" r="37"/><text id="t_A" class="lbl" x="915" y="281">A</text>
+<circle id="k_B" class="key" cx="845" cy="355" r="37"/><text id="t_B" class="lbl" x="845" y="356">B</text>
+
+<!-- minus / plus, capture / home -->
+<circle id="k_MINUS" class="key" cx="420" cy="175" r="26"/><path id="t_MINUS" class="glyph" d="M409 175 H431"/>
+<circle id="k_PLUS" class="key" cx="665" cy="175" r="26"/><path id="t_PLUS" class="glyph" d="M654 175 H676 M665 164 V186"/>
+<circle id="k_CAPTURE" class="key" cx="468" cy="275" r="26"/><path id="t_CAPTURE" class="glyph" d="M458 265 h20 v20 h-20 Z M468 275 h0.1"/>
+<circle id="k_HOME" class="key" cx="615" cy="275" r="26"/><path id="t_HOME" class="glyph" d="M604 285 V273 L615 263 L626 273 V285 Z"/>
+
+<!-- player LEDs -->
+<path id="led0" class="led" d="M534 376 L554 390"/>
+<path id="led1" class="led" d="M534 402 L554 416"/>
+<path id="led2" class="led" d="M534 428 L554 442"/>
+<path id="led3" class="led" d="M534 454 L554 468"/>
+
+<!-- settings + M (handled inside the controller, never reported to the PC) -->
+<rect class="inert" x="472" y="568" width="66" height="34" rx="17"/>
+<circle cx="505" cy="585" r="8" fill="none" stroke="#7d838d" stroke-width="3.5" stroke-dasharray="4 2.3"/>
+<rect class="inert" x="548" y="568" width="66" height="34" rx="17"/>
+<text class="lbl s" x="581" y="586">M</text>
 @BATTERY@
-<text class="lbl s" x="300" y="94" style="letter-spacing:2px;fill:#a3a9b3">MOBAPAD</text>
 </svg>"""
 
 
@@ -57,25 +115,26 @@ def render(on=(), untested=(), sticks=(0, 0, 0, 0), leds=0, battery=None, chargi
     css = []
     for b in untested:
         if b not in on:
-            css.append(f"#k_{b}{{stroke:#e2a93b;stroke-dasharray:3 2;stroke-width:1.6}}")
+            css.append(f"#k_{b}{{stroke:#e2a93b;stroke-dasharray:9 6;stroke-width:4}}")
     for b in on:
         if b in ("LS", "RS"):
-            css.append(f"#k_{b}{{stroke:{ACCENT};stroke-width:4}}")
+            css.append(f"#k_{b}{{stroke:{ACCENT};stroke-width:9}}")
         else:
-            css.append(f"#k_{b}{{fill:{ACCENT};stroke:#a30020}}#t_{b}{{fill:#ffffff}}")
+            css.append(f"#k_{b}{{fill:{ACCENT};stroke:#a30020}}"
+                       f"#t_{b}{{fill:#ffffff;stroke:#ffffff}}")
     for i in range(4):
         if leds & (1 << i) or leds & (16 << i):
-            css.append(f"#led{i}{{fill:#35c26b}}")
+            css.append(f"#led{i}{{stroke:#35c26b}}")
     batt = ""
     if battery is not None:
         p = max(0.0, min(1.0, battery / 8))
         col = "#e5484d" if p < .25 else "#e2a93b" if p < .5 else "#35c26b"
-        txt = f"{round(p * 100)}%" + (" +" if charging else "")
-        batt = (f'<rect x="284" y="196" width="28" height="12" rx="2" fill="none" stroke="#9aa1ad" stroke-width="1.2"/>'
-                f'<rect x="312" y="199" width="3" height="6" rx="1" fill="#9aa1ad"/>'
-                f'<rect x="286" y="198" width="{24 * p:.1f}" height="8" rx="1" fill="{col}"/>'
-                f'<text class="lbl s" x="298" y="219">{txt}</text>')
+        txt = f"{round(p * 100)}%" + (" ⚡" if charging else "")
+        batt = (f'<rect x="510" y="164" width="54" height="24" rx="5" fill="none" stroke="#9aa1ad" stroke-width="2.5"/>'
+                f'<rect x="564" y="171" width="5" height="10" rx="2" fill="#9aa1ad"/>'
+                f'<rect x="514" y="168" width="{46 * p:.1f}" height="16" rx="3" fill="{col}"/>'
+                f'<text class="lbl s" x="540" y="212">{txt}</text>')
     lx, ly, rx, ry = sticks
     return (_BASE.replace("@DYNAMIC@", "".join(css)).replace("@BATTERY@", batt)
-            .replace("@LX@", f"{lx * 13:.1f}").replace("@LY@", f"{-ly * 13:.1f}")
-            .replace("@RX@", f"{rx * 13:.1f}").replace("@RY@", f"{-ry * 13:.1f}"))
+            .replace("@LX@", f"{lx * 18:.1f}").replace("@LY@", f"{-ly * 18:.1f}")
+            .replace("@RX@", f"{rx * 18:.1f}").replace("@RY@", f"{-ry * 18:.1f}"))
