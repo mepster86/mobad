@@ -1,0 +1,110 @@
+# mobad – Mobapad D1 + Pro2-HD driver for Bazzite
+
+A userspace driver that takes exclusive control of the **Mobapad D1** USB adapter and presents a
+rock-steady **virtual Nintendo Switch Pro Controller** (gyro, HD rumble, player LEDs) to Steam and
+games. Your Pro2-HD stays paired to the D1 over Bluetooth, and its Switch 2 pairing is left alone.
+
+## Why the D1 is flaky on Linux, and what mobad does about it
+
+The D1 decides at plug-in whether it should act as an XInput pad, a Switch Pro Controller or an
+Android pad, based on how the host talks to it. On Linux, three things talk to it at once:
+`hid-nintendo`, Steam (via hidraw) and sometimes `xpad`. That cross-talk confuses the D1's
+auto-detection, and when it drops or re-enumerates, games lose the controller.
+
+mobad:
+
+1. **Owns the dongle at the USB level** (usbfs). It detaches every kernel driver from the D1 and
+   does the Switch Pro USB handshake itself, right away, so the D1 settles in Switch mode. Nothing
+   else can talk to it.
+2. **Decouples the dongle from what games see.** Games see a virtual Pro Controller (uhid,
+   057e:2009 over "Bluetooth"). mobad answers all of `hid-nintendo`'s and Steam's protocol requests
+   itself, so the virtual pad never depends on the D1's handshake. It also stays in place while the
+   D1 reconnects, so games don't lose it.
+3. **Watchdog and recovery.** It keeps the D1 alive, re-initialises the controller when input
+   resumes, resets the D1 on the USB bus if it stalls, and, if the D1 boots as an Xbox pad, resets it
+   to retry Switch mode. If that fails, it falls back to reading it in XInput mode (no gyro).
+4. **Settings UI** at <http://127.0.0.1:8765> with a live view, remapping, turbo, deadzones,
+   response curve, stick calibration wizard, rumble strength, an Xbox 360 output mode, and USB
+   device matching. The Live tab has a picture of the controller that lights up as you press
+   buttons, plus a button test checklist and a stick range/circularity trace.
+5. **Profiles.** Remaps, turbo, sticks, gyro and rumble settings are saved per profile. Switch from
+   the header of the UI, or on the controller by holding Capture and pressing D-pad left/right
+   (a short buzz confirms). Gyro sensitivity and a gyro deadzone are per profile too.
+6. **Macros, shift layer and toggle buttons.** Macros play a sequence of presses (type the steps or
+   record them from the controller) once per press, looping while held, or as a toggled loop.
+   A shift button gives every other button a second job while held (a quick tap still sends it).
+   Toggle buttons latch on with one press and off with the next. All of these are set on the
+   Buttons and Macros tabs; shift and toggle settings are per profile, macros are shared.
+
+No packages are layered. It uses only Python's standard library, and it installs into
+`/usr/local` and `/etc`, which are writable on Bazzite.
+
+## Install
+
+```bash
+unzip mobad.zip && cd mobad
+./install.sh          # asks for sudo
+```
+
+Then open **Mobapad D1 Settings** from the app menu, or run `mobad ui`. Run `mobad status` for a
+terminal summary.
+
+### First run, step by step
+
+1. Plug in the D1 and turn on the Pro2-HD **in its PC/Bluetooth mode** (the mode you pair to the D1).
+   If needed, pair it to the D1: hold the D1's button until it flashes, then put the controller in
+   pairing mode.
+2. On the **Live** tab you should see *adapter: switch*, *controller: connected* and *virtual: Pro
+   Controller*. Press buttons and move the sticks to check them.
+3. In Steam → Settings → Controller, the pad appears as a **Pro Controller**. Turn on Steam Input
+   for it as usual. Gyro works in Steam's gyro settings.
+
+### If the D1 isn't detected
+
+The default rules expect the D1 to show up as `057e:2009` (Switch Pro mode) or `045e:028e`
+(XInput mode). If yours uses different IDs, collect diagnostics:
+
+```bash
+sudo systemctl stop mobad
+sudo mobad probe          # re-plug the D1 and turn the controller on while it watches
+sudo systemctl start mobad
+```
+
+This writes `/tmp/mobad-probe-*.txt`, which shows exactly how the D1 enumerates, whether it changes
+modes, and its raw reports. You can also go to the **Adapter** tab, press Refresh with the D1
+plugged in, and press **Use** on its row to add a rule.
+
+## Settings worth knowing
+
+| Setting | What it does |
+|---|---|
+| Present to games as | **Switch Pro** (gyro and HD rumble, best with Steam) or **Xbox 360** (for non-Steam games that only understand XInput; buttons are mapped by position) |
+| Keep virtual pad | *While D1 plugged in* (default), *While controller on* (the pad disappears after the idle timeout), or *Always* |
+| Buttons → Swap A/B and X/Y | Xbox-style positions if you prefer them. Steam also has a "Use Nintendo button layout" toggle for Pro Controllers |
+| Sticks → Calibrate | Two-step wizard (centre, then rotate). Overrides the controller's own calibration |
+
+The config is stored in `/etc/mobad/config.json`, and the UI writes to it.
+
+## Notes and limits
+
+- Only one controller is supported (the first matching adapter).
+- While mobad runs, a **wired genuine Pro Controller** on 057e:2009 is also taken over and re-exposed
+  through the virtual pad. Untick the Switch rule on the Adapter tab if you don't want that.
+- The settings page only listens on localhost.
+- Uninstall: `./uninstall.sh` (your settings in `/etc/mobad` are kept).
+
+## Files
+
+```
+mobad.py               CLI: run | probe | status | ui
+mobadlib/usb.py        usbfs access (claim, interrupt transfers, reset)
+mobadlib/switchproto.py Pro Controller protocol, calibration, HD rumble, SPI flash image
+mobadlib/backends.py   D1 Switch-mode backend (handshake, watchdog), XInput fallback, simulator
+mobadlib/vpro.py       Virtual Pro Controller (uhid)
+mobadlib/vxbox.py      Virtual Xbox 360 pad with rumble (uinput)
+mobadlib/daemon.py     Device discovery and virtual pad lifecycle
+mobadlib/web.py/ui.html Settings UI
+packaging/             systemd unit, udev rule, desktop entry
+```
+
+To try the UI without hardware: `python3 mobad.py --config /tmp/m.json run --simulate --no-virtual`

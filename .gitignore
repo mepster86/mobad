@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+dyndbg-usb1-port2.txt
+usbmon-pro2-wired-noquirk.txt

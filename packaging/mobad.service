@@ -1,0 +1,16 @@
+[Unit]
+Description=mobad - Mobapad D1 adapter / Pro2-HD driver
+After=systemd-udevd.service
+Wants=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/sbin/modprobe uhid
+ExecStartPre=-/usr/sbin/modprobe uinput
+ExecStart=/usr/bin/python3 -I -u /usr/local/lib/mobad/mobad.py run
+Restart=always
+RestartSec=2
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

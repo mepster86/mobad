@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=mobad
+GenericName=Controller settings
+Comment=Configure the mobad controller driver
+Exec=mobad ui
+Icon=input-gaming
+Categories=Settings;HardwareSettings;
+Terminal=false

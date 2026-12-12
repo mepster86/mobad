@@ -1,0 +1,7 @@
+# mobad: the D1 (in Switch Pro mode) is driven directly by the mobad service over USB.
+# Keep Steam and games off its raw HID node so nothing else can talk to it during the
+# short window before mobad claims it - that cross-talk is what makes the D1 flaky.
+ACTION!="remove", SUBSYSTEM=="hidraw", SUBSYSTEMS=="usb", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="2009", MODE="0600", TAG-="uaccess"
+
+# The virtual Pro Controller that mobad creates (uhid, appears as Bluetooth): Steam must be able to open it.
+ACTION!="remove", SUBSYSTEM=="hidraw", KERNELS=="0005:057E:2009.*", DEVPATH=="/devices/virtual/*", MODE="0660", TAG+="uaccess"
