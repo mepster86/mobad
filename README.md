@@ -23,30 +23,31 @@ mobad:
 3. **Watchdog and recovery.** It keeps the D1 alive, re-initialises the controller when input
    resumes, resets the D1 on the USB bus if it stalls, and, if the D1 boots as an Xbox pad, resets it
    to retry Switch mode. If that fails, it falls back to reading it in XInput mode (no gyro).
-4. **Settings UI** at <http://127.0.0.1:8765> with a live view, remapping, turbo, deadzones,
+4. **Settings app** (native GTK4/libadwaita) with a live view, remapping, turbo, deadzones,
    response curve, stick calibration wizard, rumble strength, an Xbox 360 output mode, and USB
-   device matching. The Live tab has a picture of the controller that lights up as you press
+   device matching. Changes apply as you make them. The Live page has a picture of the controller that lights up as you press
    buttons, plus a button test checklist and a stick range/circularity trace.
 5. **Profiles.** Remaps, turbo, sticks, gyro and rumble settings are saved per profile. Switch from
-   the header of the UI, or on the controller by holding Capture and pressing D-pad left/right
+   the app's header bar, or on the controller by holding Capture and pressing D-pad left/right
    (a short buzz confirms). Gyro sensitivity and a gyro deadzone are per profile too.
 6. **Macros, shift layer and toggle buttons.** Macros play a sequence of presses (type the steps or
    record them from the controller) once per press, looping while held, or as a toggled loop.
    A shift button gives every other button a second job while held (a quick tap still sends it).
    Toggle buttons latch on with one press and off with the next. All of these are set on the
-   Buttons and Macros tabs; shift and toggle settings are per profile, macros are shared.
+   Buttons and Macros pages; shift and toggle settings are per profile, macros are shared.
 
-No packages are layered. It uses only Python's standard library, and it installs into
-`/usr/local` and `/etc`, which are writable on Bazzite.
+No packages are layered. The driver uses only Python's standard library. The settings app uses
+GTK4, libadwaita and librsvg through PyGObject, which Bazzite (and most desktop distros) already
+ship. Everything installs into `/usr/local` and `/etc`, which are writable on Bazzite.
 
 ## Install
 
 ```bash
-unzip mobad.zip && cd mobad
+git clone <this repo's URL> mobad && cd mobad
 ./install.sh          # asks for sudo
 ```
 
-Then open **Mobapad D1 Settings** from the app menu, or run `mobad ui`. Run `mobad status` for a
+Then open **mobad** from the app menu, or run `mobad ui`. Run `mobad status` for a
 terminal summary.
 
 ### First run, step by step
@@ -83,14 +84,15 @@ plugged in, and press **Use** on its row to add a rule.
 | Buttons → Swap A/B and X/Y | Xbox-style positions if you prefer them. Steam also has a "Use Nintendo button layout" toggle for Pro Controllers |
 | Sticks → Calibrate | Two-step wizard (centre, then rotate). Overrides the controller's own calibration |
 
-The config is stored in `/etc/mobad/config.json`, and the UI writes to it.
+The config is stored in `/etc/mobad/config.json`. The service owns it; the app changes it through
+the service.
 
 ## Notes and limits
 
 - Only one controller is supported (the first matching adapter).
 - While mobad runs, a **wired genuine Pro Controller** on 057e:2009 is also taken over and re-exposed
   through the virtual pad. Untick the Switch rule on the Adapter tab if you don't want that.
-- The settings page only listens on localhost.
+- The service's JSON API (which the app uses) only listens on localhost, port 8765 by default.
 - Uninstall: `./uninstall.sh` (your settings in `/etc/mobad` are kept).
 
 ## Files
@@ -103,8 +105,22 @@ mobadlib/backends.py   D1 Switch-mode backend (handshake, watchdog), XInput fall
 mobadlib/vpro.py       Virtual Pro Controller (uhid)
 mobadlib/vxbox.py      Virtual Xbox 360 pad with rumble (uinput)
 mobadlib/daemon.py     Device discovery and virtual pad lifecycle
-mobadlib/web.py/ui.html Settings UI
+mobadlib/web.py        Local JSON API used by the app
+mobadlib/state.py      Remap, shift layer, toggles, macros, sticks and gyro processing
+mobadlib/config.py     Settings file, defaults, validation, profiles
+mobadlib/gui.py        Settings app (GTK4 / libadwaita)
+mobadlib/padsvg.py     The controller picture
 packaging/             systemd unit, udev rule, desktop entry
 ```
 
-To try the UI without hardware: `python3 mobad.py --config /tmp/m.json run --simulate --no-virtual`
+To try the app without hardware, run a simulated service on a spare port and point the app at it:
+
+```bash
+echo '{"web_port": 8799}' > /tmp/m.json
+python3 mobad.py --config /tmp/m.json run --simulate --no-virtual &
+python3 mobad.py ui --port 8799
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

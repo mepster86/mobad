@@ -1,4 +1,7 @@
 __pycache__/
 *.pyc
-dyndbg-usb1-port2.txt
-usbmon-pro2-wired-noquirk.txt
+# Personal setup notes and raw USB captures from development (not for publishing)
+SETUP_LOG.md
+SETUP_WITH_CLAUDE.md
+usbmon-*.txt
+dyndbg-*.txt

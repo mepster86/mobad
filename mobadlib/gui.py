@@ -25,16 +25,16 @@ VERSION = "0.3.0"
 BINS = 72  # stick range trace resolution
 
 CSS = """
-.pill{padding:2px 10px;border-radius:99px;font-size:smaller;background:alpha(currentColor,.08)}
-.pill.ok{color:@success_color;background:alpha(@success_color,.15)}
-.pill.warn{color:@warning_color;background:alpha(@warning_color,.15)}
-.pill.bad{color:@error_color;background:alpha(@error_color,.15)}
-.chip{padding:4px 8px;border-radius:6px;min-width:30px;font-size:smaller;font-weight:bold;background:alpha(currentColor,.08)}
-.chip.seen{box-shadow:inset 0 0 0 1px alpha(@success_color,.6)}
-.chip.on{background:#e6002d;color:white}
-.card-pad{padding:14px}
-.history{font-family:monospace;font-size:smaller}
-.macro-text{font-family:monospace}
+.pill{padding:2px 10px;border-radius:99px;font-size:smaller;background:alpha(currentColor,.08);}
+.pill.ok{color:@success_color;background:alpha(@success_color,.15);}
+.pill.warn{color:@warning_color;background:alpha(@warning_color,.15);}
+.pill.bad{color:@error_color;background:alpha(@error_color,.15);}
+.chip{padding:4px 8px;border-radius:6px;min-width:30px;font-size:smaller;font-weight:bold;background:alpha(currentColor,.08);}
+.chip.seen{box-shadow:inset 0 0 0 1px alpha(@success_color,.6);}
+.chip.on{background:#e6002d;color:white;}
+.card-pad{padding:14px;}
+.history{font-family:monospace;font-size:smaller;}
+.macro-text{font-family:monospace;}
 """
 
 
@@ -160,12 +160,11 @@ class Window(Adw.ApplicationWindow):
         self.stack = Adw.ViewStack()
         sw = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(sw)
-        pills = Gtk.Box(spacing=6)
+        pills = Gtk.Box(spacing=6, margin_start=12, margin_end=12, margin_bottom=6)
         self.p_adapter, self.p_ctl, self.p_virt = (Gtk.Label(label="…") for _ in range(3))
         for p in (self.p_adapter, self.p_ctl, self.p_virt):
             p.add_css_class("pill")
             pills.append(p)
-        header.pack_start(pills)
 
         menu = Gio.Menu()
         menu.append("New profile…", "win.profile-new")
@@ -187,12 +186,13 @@ class Window(Adw.ApplicationWindow):
             self.add_action(act)
 
         tv.add_top_bar(header)
+        tv.add_top_bar(pills)
         self.banner = Adw.Banner(title="Can't reach the mobad service. Is it running? (systemctl status mobad)")
         tv.add_top_bar(self.banner)
         tv.set_content(self.stack)
 
         self.stack.add_titled_with_icon(self.build_live(), "live", "Live", "input-gaming-symbolic")
-        self.stack.add_titled_with_icon(self.build_output(), "output", "Output & rumble", "audio-volume-high-symbolic")
+        self.stack.add_titled_with_icon(self.build_output(), "output", "Output", "audio-volume-high-symbolic")
         self.stack.add_titled_with_icon(self.build_sticks(), "sticks", "Sticks", "find-location-symbolic")
         self.stack.add_titled_with_icon(self.build_buttons(), "buttons", "Buttons", "input-keyboard-symbolic")
         self.stack.add_titled_with_icon(self.build_macros(), "macros", "Macros", "media-record-symbolic")
