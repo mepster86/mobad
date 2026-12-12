@@ -87,6 +87,21 @@ plugged in, and press **Use** on its row to add a rule.
 The config is stored in `/etc/mobad/config.json`. The service owns it; the app changes it through
 the service.
 
+## Known issues
+
+These come from the D1 itself. In testing on Bazzite it always came up in **XInput (Xbox 360) mode**,
+even after mobad's automatic USB resets, and in that mode it doesn't send everything the
+controller has:
+
+- **Capture doesn't work.** Pressing it changes nothing in the D1's report, so there's nothing for
+  mobad to read or remap. (Home works.)
+- **The rear paddles don't work as separate buttons.** The left paddle arrives as an exact copy of
+  **B**, so mobad can't tell the two apart, and the right paddle sends nothing at all.
+- **No gyro** in XInput mode either.
+
+All of these should work if the D1 comes up in Switch Pro mode (USB ID 057e:2009), but it never did
+in testing, so that's unconfirmed. If you get Switch mode, please open an issue saying what you did.
+
 ## Notes and limits
 
 - Only one controller is supported (the first matching adapter).
