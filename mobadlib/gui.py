@@ -626,8 +626,9 @@ class Window(Adw.ApplicationWindow):
         left = [b for b in BUTTONS if b not in self.seen]
         self.left_label.set_label("Not pressed yet: " + ", ".join(left) if left else "All buttons work ✓")
         self.hist_label.set_markup("\n".join(
-            f"{t} <b>{GLib.markup_escape_text(b)}</b>" + (f" → {GLib.markup_escape_text(s or '(disabled)')}"
-                                                          if s != b else "")
+            f"{t} <b>{GLib.markup_escape_text(b)}</b>"
+            + (f" → {GLib.markup_escape_text(('▶ ' + s[6:]) if s.startswith('macro:') else (s or '(disabled)'))}"
+               if s != b else "")
             for t, b, s in self.history) or "Press any button…")
         # shift / toggle / macro status
         pr = st.get("proc") or {}

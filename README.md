@@ -4,6 +4,23 @@ A userspace driver that takes exclusive control of the **Mobapad D1** USB adapte
 rock-steady **virtual Nintendo Switch Pro Controller** (gyro, HD rumble, player LEDs) to Steam and
 games. Your Pro2-HD stays paired to the D1 over Bluetooth, and its Switch 2 pairing is left alone.
 
+## Why this exists
+
+The point is to use **one controller with both a Nintendo Switch 2 and a Bazzite/SteamOS PC**. The
+Mobapad Chitu 2 / Pro2-HD stays paired to the Switch 2 as normal, and is also paired to the D1 USB
+adapter in the PC. You can switch between the two without re-pairing. mobad makes the PC side
+dependable: the D1 is unreliable on Linux by itself (see below), so mobad takes it over and gives
+Steam and games one stable controller.
+
+Tested on **Bazzite** (Deck edition). It should work on SteamOS too, since it uses only systemd,
+Python and standard kernel interfaces, but **SteamOS itself hasn't been tested**.
+
+| Live view and button test | Remapping, shift layer and macros |
+|---|---|
+| ![The Live page: a picture of the controller lighting up as buttons are pressed, with a button test checklist and recent presses](docs/screenshots/live.png) | ![The Buttons page: shift layer settings and a remap table with macro, toggle and turbo options](docs/screenshots/buttons.png) |
+
+*Screenshots use mobad's simulated controller.*
+
 ## Why the D1 is flaky on Linux, and what mobad does about it
 
 The D1 decides at plug-in whether it should act as an XInput pad, a Switch Pro Controller or an
