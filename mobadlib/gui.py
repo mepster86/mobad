@@ -5,7 +5,11 @@ on 127.0.0.1. Settings apply as soon as they are changed.
 """
 import json
 import math
+import queue
+import re
+import sys
 import threading
+import traceback
 import time
 import urllib.error
 import urllib.request
@@ -48,33 +52,72 @@ class Api:
             return json.load(r)
 
     def post(self, path, body):
+        """POST JSON. HTTP errors come back as the service's JSON reply (with "ok": False), not as exceptions."""
         req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", "X-Mobad-Client": "1"})
         try:
             with urllib.request.urlopen(req, timeout=8) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
             try:
-                return json.load(e)
+                j = json.load(e)
             except ValueError:
-                return {"ok": False, "error": f"HTTP {e.code}"}
+                j = None
+            if not isinstance(j, dict):
+                j = {"error": f"HTTP {e.code}"}
+            j["ok"] = False
+            if e.code == 409:
+                j["conflict"] = True
+            return j
+
+
+def _call_back(res, ok, done, failed):
+    def back():
+        cb = done if ok else failed
+        if cb:
+            cb(res)
+        elif not ok:
+            print(f"mobad: background request failed: {res!r}", file=sys.stderr)
+        return False
+    GLib.idle_add(back)
+
+
+def _run(fn):
+    try:
+        return fn(), True
+    except Exception as e:  # noqa: BLE001
+        return e, False
 
 
 def in_background(fn, done=None, failed=None):
     """Run fn() off the UI thread, then done(result) or failed(exception) on it."""
-    def run():
-        try:
-            res, ok = fn(), True
-        except Exception as e:  # noqa: BLE001
-            res, ok = e, False
+    threading.Thread(target=lambda: _call_back(*_run(fn), done, failed), daemon=True).start()
 
-        def back():
-            cb = done if ok else failed
-            if cb:
-                cb(res)
-            return False
-        GLib.idle_add(back)
-    threading.Thread(target=run, daemon=True).start()
+
+class SerialWorker:
+    """Like in_background, but jobs run one after another in the order they were queued. Used for everything
+    that writes settings (saves and profile changes), so an older save can never land after a newer change."""
+
+    def __init__(self):
+        self.q = queue.Queue()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while True:
+            fn, done, failed = self.q.get()
+            _call_back(*_run(fn), done, failed)
+
+    def __call__(self, fn, done=None, failed=None):
+        self.q.put((fn, done, failed))
+
+
+def as_number(v, lo, hi, default):
+    """v as a float in lo..hi, or default if it isn't a usable number."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    return min(hi, max(lo, v)) if math.isfinite(v) else default
 
 
 def default_port():
@@ -90,26 +133,38 @@ def steps_to_text(steps):
     return "\n".join(f"{'+'.join(s.get('buttons') or []) or '-'} {s.get('ms', 50)}" for s in steps or [])
 
 
+# a step's time at the end of a line: "50", "50ms", "50 ms", "1.5s" (any letters after the number are checked)
+_TIME = re.compile(r"(?:^|(?<=\s))(\d+(?:\.\d*)?|\.\d+)\s*([^\W\d_]*)$")
+
+
 def text_to_steps(name, text):
     out = []
     for i, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        parts = line.rsplit(None, 1)
         ms = 50
         what = line
-        if len(parts) == 2 and parts[1].lower().rstrip("ms").isdigit():
-            what, ms = parts[0], int(parts[1].lower().rstrip("ms"))
-        elif line.lower().rstrip("ms").isdigit():
-            what, ms = "", int(line.lower().rstrip("ms"))
+        m = _TIME.search(line)
+        if m:
+            num, unit = float(m.group(1)), m.group(2).lower()
+            if unit in ("", "ms"):
+                ms = num
+            elif unit in ("s", "sec", "secs"):
+                ms = num * 1000
+            else:
+                raise ValueError(f'Line {i}: unknown time unit "{m.group(2)}" (use ms or s, e.g. 50ms or 0.5s)')
+            ms = int(round(ms))
+            what = line[:m.start()]
         what = what.strip()
         btns = [] if what in ("", "-") or what.lower() == "wait" else [b.strip().upper() for b in what.split("+")]
-        bad = next((b for b in btns if b not in BUTTONS), None)
-        if bad:
-            raise ValueError(f'Line {i}: unknown button "{bad}"')
+        for j, b in enumerate(btns):
+            if not b:
+                raise ValueError(f'Line {i}: missing button {"before" if j == 0 else "after"} "+"')
+            if b not in BUTTONS:
+                raise ValueError(f'Line {i}: unknown button "{b}"')
         if not 1 <= ms <= 10000:
-            raise ValueError(f"Line {i}: time must be 1-10000 ms")
+            raise ValueError(f"Line {i}: time must be 1 ms to 10 s (10000 ms)")
         out.append({"buttons": btns, "ms": ms})
     if not out:
         raise ValueError(f'Macro "{name}" has no steps')
@@ -140,6 +195,10 @@ class Window(Adw.ApplicationWindow):
         self.loading = False       # True while widgets are being filled from config
         self.binders = []          # functions that push self.cfg into widgets
         self._save_src = None
+        self._save_gen = 0         # bumped to make replies to earlier saves stale
+        self._reloading = 0
+        self._profile_busy = False
+        self.writer = SerialWorker()
         self._online = None
         # live tester state
         self.pad_view = "out"
@@ -149,7 +208,8 @@ class Window(Adw.ApplicationWindow):
         self.range = {"l": [0.0] * BINS, "r": [0.0] * BINS}
         self._svg_key = None
         self._svg_handle = None
-        self.recording_box = None
+        self.recording = None      # name of the macro being recorded into
+        self._rec_busy = False     # a start/stop request is in flight
 
         self.toasts = Adw.ToastOverlay()
         tv = Adw.ToolbarView()
@@ -158,7 +218,7 @@ class Window(Adw.ApplicationWindow):
 
         header = Adw.HeaderBar()
         self.stack = Adw.ViewStack()
-        sw = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE)
+        sw = self.switcher = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(sw)
         pills = Gtk.Box(spacing=6, margin_start=12, margin_end=12, margin_bottom=6)
         self.p_adapter, self.p_ctl, self.p_virt = (Gtk.Label(label="…") for _ in range(3))
@@ -201,6 +261,20 @@ class Window(Adw.ApplicationWindow):
         self.stack.connect("notify::visible-child-name", self.on_page)
         self.set_pages_sensitive(False)
 
+        # Narrower windows: page tabs show their icon above the label; narrower still, the Live page's picture
+        # and side panel, and its three cards, stack vertically. (Only one breakpoint applies at a time, so the
+        # narrow one repeats the medium one's setter.) With breakpoints the window's minimum size must be set
+        # explicitly; every page fits in this.
+        self.set_size_request(720, 400)
+        medium = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1120sp"))
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 960sp"))
+        for bp in (medium, narrow):
+            bp.add_setter(self.switcher, "policy", Adw.ViewSwitcherPolicy.NARROW)
+        for w in (self.live_row, self.live_grid):
+            narrow.add_setter(w, "orientation", Gtk.Orientation.VERTICAL)
+        self.add_breakpoint(medium)
+        self.add_breakpoint(narrow)
+
         self._poll_pending = False
         self._stop = threading.Event()
         threading.Thread(target=self.poll_loop, daemon=True).start()
@@ -236,48 +310,91 @@ class Window(Adw.ApplicationWindow):
             GLib.source_remove(self._save_src)
         self._save_src = GLib.timeout_add(delay, self._save_now)
 
-    def _save_now(self):
-        self._save_src = None
-        body = json.loads(json.dumps(self.cfg))
-        in_background(lambda: self.api.post("/api/config", body), self._saved,
-                      lambda e: self.toast(f"Couldn't save: {e}"))
-        return False
-
-    def flush_save(self):
-        """Send a pending save right away (synchronously), e.g. before switching profile."""
+    def cancel_save(self):
+        """Drop a pending save, and ignore the replies to saves already sent."""
         if self._save_src:
             GLib.source_remove(self._save_src)
             self._save_src = None
-            j = self.api.post("/api/config", json.loads(json.dumps(self.cfg)))
-            if j.get("ok"):
-                self.cfg["profiles"] = j["config"].get("profiles", {})
+        self._save_gen += 1
 
-    def _saved(self, j):
+    def _save_now(self):
+        self._save_src = None
+        if self.cfg is None:
+            return False
+        body = json.loads(json.dumps(self.cfg))
+        body.pop("profiles", None)  # profiles are only changed through /api/profile
+        gen = self._save_gen
+        self.writer(lambda: self.api.post("/api/config", body), lambda j: self._saved(j, gen),
+                    lambda e: gen == self._save_gen and self.toast(f"Couldn't save: {e}"))
+        return False
+
+    def flush_save(self):
+        """Send a pending save now (it is queued ahead of anything sent after it, e.g. a profile change)."""
+        if self._save_src:
+            GLib.source_remove(self._save_src)
+            self._save_now()
+
+    def _saved(self, j, gen):
+        if gen != self._save_gen:
+            return  # sent before a profile change or reload: its reply no longer matters
         if j.get("ok"):
-            self.cfg["profiles"] = j["config"].get("profiles", {})
+            profs = (j.get("config") or {}).get("profiles")
+            if isinstance(profs, dict) and self.cfg is not None:
+                self.cfg["profiles"] = profs
+        elif j.get("conflict"):
+            # the active profile changed under us (e.g. the controller's profile hotkey): take the service's
+            self.cancel_save()
+            self.toast("Profile changed - reloaded")
+            self.reload_config(discard=True)
         else:
-            self.toast(j.get("error") or "Couldn't save")
-            self.reload_config()
+            err = j.get("error") or "Couldn't save"
+            self.cancel_save()
+            self.toast(err)
+            self.reload_config(discard=True, keep_drafts=err)
 
-    def reload_config(self, then=None):
+    def reload_config(self, then=None, discard=False, keep_drafts=None):
+        """Fetch the config and refill every page. Pending edits are sent first unless discard is set.
+        keep_drafts: an error message; macro text the user typed is kept (with this error) instead of replaced."""
+        if discard:
+            self.cancel_save()
+        else:
+            self.flush_save()
+        self._reloading += 1
+
         def got(c):
+            self._reloading -= 1
+            if not isinstance(c, dict):
+                return failed(ValueError("bad reply"))
             self.cfg = c
-            self.fill()
-            if then:
-                then()
-        in_background(lambda: self.api.get("/api/config"), got, lambda e: None)
+            try:
+                self.fill(keep_drafts)
+            finally:
+                if then:
+                    then()
 
-    def fill(self):
-        self.loading = True
+        def failed(e):
+            self._reloading -= 1
+            if self._online:
+                self.toast(f"Couldn't load settings: {e}")
+                GLib.timeout_add_seconds(3, lambda: self.reload_config(then) and False if self._online
+                                         else then and then() and False)
+            elif then:
+                then()
+        # through the writer queue, so it reads the config after any save queued before it
+        self.writer(lambda: self.api.get("/api/config"), got, failed)
+
+    def fill(self, keep_drafts=None):
+        """Push self.cfg into every widget. One bad value must not stop the rest from being filled."""
+        was, self.loading = self.loading, True
         try:
-            for b in self.binders:
-                b()
-            self.rebuild_remap()
-            self.rebuild_macros()
-            self.rebuild_rules()
-            self.fill_profiles()
+            for f in self.binders + [self.rebuild_remap, lambda: self.rebuild_macros(keep_drafts),
+                                     self.rebuild_rules, self.fill_profiles]:
+                try:
+                    f()
+                except Exception:  # noqa: BLE001
+                    traceback.print_exc()
         finally:
-            self.loading = False
+            self.loading = was
 
     # row builders bound to a config path
     def switch_row(self, title, subtitle, path):
@@ -291,7 +408,7 @@ class Window(Adw.ApplicationWindow):
         r.set_title(title)
         r.set_subtitle(subtitle or "")
         r.connect("notify::value", lambda w, _p: self.cset(path, int(w.get_value())))
-        self.binders.append(lambda: r.set_value(float(self.cget(path, lo))))
+        self.binders.append(lambda: r.set_value(as_number(self.cget(path), lo, hi, lo)))
         return r
 
     def combo_row(self, title, subtitle, path, options):
@@ -317,7 +434,7 @@ class Window(Adw.ApplicationWindow):
         sc.set_format_value_func(lambda _s, v: fmt(v))
         sc.connect("value-changed", lambda w: self.cset(path, cast(round(w.get_value(), digits))))
         r.add_suffix(sc)
-        self.binders.append(lambda: sc.set_value(float(self.cget(path, lo))))
+        self.binders.append(lambda: sc.set_value(as_number(self.cget(path), lo, hi, lo)))
         return r
 
     # ------------------------------------------------------------------ polling
@@ -339,7 +456,7 @@ class Window(Adw.ApplicationWindow):
             self._online = online
             self.banner.set_revealed(not online)
             if online:
-                self.reload_config(lambda: self.set_pages_sensitive(True))
+                self.reload_config(lambda: self.set_pages_sensitive(bool(self._online)), discard=True)
             else:
                 self.set_pages_sensitive(False)
                 self.pill(self.p_adapter, "mobad not running", "bad")
@@ -358,9 +475,10 @@ class Window(Adw.ApplicationWindow):
         self.pill(self.p_virt, ("virtual: " + ("Xbox 360" if v["kind"] == "xbox" else "Pro Controller")) if v
                   else ("virtual: error" if st.get("virtual_error") else "virtual: none"),
                   "ok" if v else ("bad" if st.get("virtual_error") else ""))
-        if self.cfg and st.get("profile") and st["profile"] != self.cfg.get("active_profile"):
+        if (self.cfg and st.get("profile") and st["profile"] != self.cfg.get("active_profile")
+                and not self._reloading and not self._profile_busy):
             self.toast(f"Profile: {st['profile']}")
-            self.reload_config()
+            self.reload_config(discard=True)  # edits still pending belong to the old profile
         self.track_input(st)
         page = self.stack.get_visible_child_name()
         if page == "live":
@@ -400,10 +518,10 @@ class Window(Adw.ApplicationWindow):
         if act not in names:
             names.insert(0, act)
         self._profile_names = names
-        self.loading = True
+        was, self.loading = self.loading, True
         self.profile_dd.set_model(Gtk.StringList.new(names))
         self.profile_dd.set_selected(names.index(act))
-        self.loading = False
+        self.loading = was
 
     def on_profile_selected(self, dd, _p):
         if self.loading or not self.cfg:
@@ -416,17 +534,30 @@ class Window(Adw.ApplicationWindow):
             self.profile_action("switch", name)
 
     def profile_action(self, action, name, rename_to=None):
-        def work():
-            self.flush_save()
-            return self.api.post("/api/profile", {"action": action, "name": name, "rename_to": rename_to})
+        if self._profile_busy:
+            return
+        # Pending edits go out first (the writer queue keeps the order); no new edits until the change is done.
+        self.flush_save()
+        self._profile_busy = True
+        self.set_pages_sensitive(False)
+
+        def finish():
+            self._profile_busy = False
+            self.set_pages_sensitive(bool(self._online))
 
         def done(j):
+            self.cancel_save()  # replies to saves sent before the change are stale now
             if j.get("ok"):
-                self.toast(f"Profile: {j['active']}")
+                self.toast(f"Profile: {j.get('active')}")
             else:
                 self.toast(j.get("error") or "Profile change failed")
-            self.reload_config()
-        in_background(work, done, lambda e: self.toast(str(e)))
+            self.reload_config(finish, discard=True)
+
+        def failed(e):
+            self.toast(f"Profile change failed: {e}")
+            self.reload_config(finish, discard=True)
+        self.writer(lambda: self.api.post("/api/profile", {"action": action, "name": name, "rename_to": rename_to}),
+                    done, failed)
 
     def ask_name(self, heading, body, initial, ok_label, cb):
         d = Adw.AlertDialog(heading=heading, body=body)
@@ -485,8 +616,10 @@ class Window(Adw.ApplicationWindow):
             self.chips[b] = c
             chipbox.append(c)
         top.append(chipbox)
-        row = Gtk.Box(spacing=18)
-        self.pad = Gtk.DrawingArea(hexpand=True, content_height=440, content_width=545)
+        # picture and side panel side by side; a window breakpoint stacks them when the window is narrow
+        row = self.live_row = Gtk.Box(spacing=18)
+        # small minimum width; the picture is scaled to fit (keeping its shape) in whatever it is given
+        self.pad = Gtk.DrawingArea(hexpand=True, content_height=440, content_width=260)
         self.pad.set_draw_func(self.draw_pad)
         row.append(self.pad)
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=300)
@@ -497,13 +630,16 @@ class Window(Adw.ApplicationWindow):
         self.view_toggle.connect("notify::active-name",
                                  lambda g, _p: setattr(self, "pad_view", g.get_active_name() or "out"))
         side.append(self.view_toggle)
-        self.proc_box = Adw.WrapBox(child_spacing=6, line_spacing=4)
+        # natural sizes kept within the panel's 300px, so the panel is exactly 300px wide beside the picture
+        # and fills the width when stacked under it
+        self.proc_box = Adw.WrapBox(child_spacing=6, line_spacing=4, natural_line_length=240,
+                                    natural_line_length_unit=Adw.LengthUnit.PX)
         side.append(self.proc_box)
         self.cov_label = Gtk.Label(xalign=0)
         side.append(self.cov_label)
         self.cov_bar = Gtk.LevelBar(min_value=0, max_value=len(BUTTONS))
         side.append(self.cov_bar)
-        self.left_label = Gtk.Label(xalign=0, wrap=True)
+        self.left_label = Gtk.Label(xalign=0, wrap=True, max_width_chars=20)
         self.left_label.add_css_class("dim-label")
         side.append(self.left_label)
         lbl = Gtk.Label(label="Recent presses", xalign=0)
@@ -522,7 +658,7 @@ class Window(Adw.ApplicationWindow):
         btns.append(self.trace_on)
         side.append(btns)
         note = Gtk.Label(label="Untested buttons have a dashed orange outline. Push each stick round its "
-                               "full edge to check its range.", xalign=0, wrap=True)
+                               "full edge to check its range.", xalign=0, wrap=True, max_width_chars=20)
         note.add_css_class("dim-label")
         side.append(note)
         row.append(side)
@@ -530,8 +666,8 @@ class Window(Adw.ApplicationWindow):
         outer.append(card(top, "Buttons"))
 
         # connection / sticks / motion
-        grid = Gtk.Box(spacing=16, homogeneous=True)
-        conn = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        grid = self.live_grid = Gtk.Box(spacing=16)
+        conn = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, hexpand=True, width_request=200)
         self.conn_grid = Gtk.Grid(column_spacing=14, row_spacing=6)
         conn.append(self.conn_grid)
         bb = Adw.WrapBox(child_spacing=6, line_spacing=6)
@@ -542,6 +678,7 @@ class Window(Adw.ApplicationWindow):
             bb.append(b)
         conn.append(bb)
         grid.append(card(conn, "Connection"))
+        grid.get_last_child().set_hexpand(True)
 
         sticks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         sb = Gtk.Box(spacing=16, halign=Gtk.Align.CENTER)
@@ -565,13 +702,15 @@ class Window(Adw.ApplicationWindow):
         n.add_css_class("caption")
         sticks.append(n)
         grid.append(card(sticks, "Sticks"))
+        grid.get_last_child().set_hexpand(True)
 
-        self.imu_area = Gtk.DrawingArea(content_height=230, hexpand=True)
+        self.imu_area = Gtk.DrawingArea(content_height=230, content_width=200, hexpand=True)
         self.imu_area.set_draw_func(self.draw_imu)
         grid.append(card(self.imu_area, "Motion (gyro / accel)"))
+        grid.get_last_child().set_hexpand(True)
         outer.append(grid)
 
-        clamp = Adw.Clamp(maximum_size=1200, child=outer)
+        clamp = Adw.Clamp(maximum_size=1200, tightening_threshold=1200, child=outer)
         return Gtk.ScrolledWindow(child=clamp, hscrollbar_policy=Gtk.PolicyType.NEVER)
 
     def reset_test(self):
@@ -583,15 +722,18 @@ class Window(Adw.ApplicationWindow):
 
     def reset_adapter(self):
         in_background(lambda: self.api.post("/api/reconnect", {}),
-                      lambda j: self.toast("Adapter reset" if j.get("ok") else j.get("error", "Failed")))
+                      lambda j: self.toast("Adapter reset" if j.get("ok") else j.get("error") or "Reset failed"),
+                      lambda e: self.toast(f"Couldn't reset the adapter: {e}"))
 
     def rumble(self, side):
         in_background(lambda: self.api.post("/api/rumble", {"side": side}),
-                      lambda j: None if j.get("ok") else self.toast(j.get("error", "Rumble failed")))
+                      lambda j: None if j.get("ok") else self.toast(j.get("error") or "Rumble failed"),
+                      lambda e: self.toast(f"Rumble failed: {e}"))
 
     def track_input(self, st):
         raw = set(st["raw"].get("buttons") or [])
-        remap = (self.cfg or {}).get("remap") or {}
+        remap = (self.cfg or {}).get("remap")
+        remap = remap if isinstance(remap, dict) else {}
         for b in raw - self.prev_raw:
             self.seen.add(b)
             self.history.insert(0, (time.strftime("%H:%M:%S"), b, remap.get(b, b)))
@@ -691,7 +833,7 @@ class Window(Adw.ApplicationWindow):
         s = st["raw"]["sticks"] if self.pad_view == "raw" else st["out"]["sticks"]
         leds = st.get("host_leds")
         if leds is None:
-            leds = int((self.cfg or {}).get("player_led", 0) or 0)
+            leds = (self.cfg or {}).get("player_led")  # padsvg copes with odd values
         key = (tuple(on), tuple(round(v, 2) for v in s), leds, st["raw"].get("battery"),
                st["raw"].get("charging"), frozenset(self.seen))
         if key != self._svg_key:
@@ -846,7 +988,8 @@ class Window(Adw.ApplicationWindow):
         return page
 
     def update_calibration(self, st):
-        c = (self.cfg or {}).get("calibration") or {}
+        c = (self.cfg or {}).get("calibration")
+        c = c if isinstance(c, dict) else {}
         custom = bool(c.get("left") or c.get("right"))
         w = st.get("wizard") or {"stage": "idle"}
         stage = w["stage"]
@@ -880,12 +1023,13 @@ class Window(Adw.ApplicationWindow):
     def calibrate(self, action):
         def done(j):
             if not j.get("ok"):
-                self.toast(j.get("error", "Calibration failed"))
+                self.toast(j.get("error") or "Calibration failed")
                 return
-            if action == "reset" or (action == "next" and j["wizard"]["stage"] == "idle"):
+            if action == "reset" or (action == "next" and (j.get("wizard") or {}).get("stage") == "idle"):
                 self.toast("Calibration saved")
                 self.reload_config()
-        in_background(lambda: self.api.post("/api/calibrate", {"action": action}), done)
+        in_background(lambda: self.api.post("/api/calibrate", {"action": action}), done,
+                      lambda e: self.toast(f"Calibration failed: {e}"))
 
     # ------------------------------------------------------------------ Buttons page
     def build_buttons(self):
@@ -912,6 +1056,8 @@ class Window(Adw.ApplicationWindow):
         self.remap_rows = []
         self.sg_send = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
         self.sg_shift = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        self.sg_toggle = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+        self.sg_turbo = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
         g = Adw.PreferencesGroup(title="Turbo")
         g.add(self.spin_row("Turbo rate (presses/s)", "For buttons with Turbo ticked", ("turbo_hz",), 2, 30))
         page.add(g)
@@ -927,17 +1073,25 @@ class Window(Adw.ApplicationWindow):
         self.remap_rows = []
         targets = self.targets()
         shift_targets = [("=", "(same as normal)")] + targets
-        remap = self.cfg.get("remap") or {}
-        smap = (self.cfg.get("shift") or {}).get("map") or {}
-        turbo, toggle = set(self.cfg.get("turbo") or []), set(self.cfg.get("toggle") or [])
+
+        def dict_at(d, k):
+            v = d.get(k) if isinstance(d, dict) else None
+            return v if isinstance(v, dict) else {}
+
+        def names_at(k):
+            v = self.cfg.get(k)
+            return {x for x in v if isinstance(x, str)} if isinstance(v, list) else set()
+        remap = dict_at(self.cfg, "remap")
+        smap = dict_at(dict_at(self.cfg, "shift"), "map")
+        turbo, toggle = names_at("turbo"), names_at("toggle")
         head = Adw.ActionRow(title="Physical button", activatable=False)
         head.add_css_class("dim-label")
-        for text, sg in (("Sends", self.sg_send), ("With shift held", self.sg_shift)):
-            lab = Gtk.Label(label=text, xalign=0)
+        # each heading shares a size group with the widgets of its column, so they line up
+        for text, sg, xalign in (("Sends", self.sg_send, 0), ("With shift held", self.sg_shift, 0),
+                                 ("Toggle", self.sg_toggle, .5), ("Turbo", self.sg_turbo, .5)):
+            lab = Gtk.Label(label=text, xalign=xalign)
             sg.add_widget(lab)
             head.add_suffix(lab)
-        for text in ("Toggle", "Turbo"):
-            head.add_suffix(Gtk.Label(label=text, width_chars=6))
         self.remap_group.add(head)
         self.remap_rows.append(head)
         for b in BUTTONS:
@@ -960,11 +1114,12 @@ class Window(Adw.ApplicationWindow):
             tb.connect("toggled", self.on_list_flag, "turbo", b)
             for wdg in (dd, sdd):
                 row.add_suffix(wdg)
-            for wdg in (tg, tb):
-                box = Gtk.Box(width_request=58, halign=Gtk.Align.CENTER)
+            for wdg, sg in ((tg, self.sg_toggle), (tb, self.sg_turbo)):
+                box = Gtk.Box(width_request=58, hexpand=False)  # hexpand set: the check's doesn't propagate
                 wdg.set_halign(Gtk.Align.CENTER)
                 wdg.set_hexpand(True)
                 box.append(wdg)
+                sg.add_widget(box)
                 row.add_suffix(box)
             self.remap_group.add(row)
             self.remap_rows.append(row)
@@ -1000,7 +1155,7 @@ class Window(Adw.ApplicationWindow):
         self.schedule_save()
 
     def preset(self, m):
-        rm = {k: v for k, v in (self.cfg.get("remap") or {}).items() if v.startswith("macro:")}
+        rm = {k: v for k, v in (self.cfg.get("remap") or {}).items() if isinstance(v, str) and v.startswith("macro:")}
         rm.update(m)
         self.cfg["remap"] = rm
         self.loading = True
@@ -1014,11 +1169,11 @@ class Window(Adw.ApplicationWindow):
         g = Adw.PreferencesGroup(
             title="Macros",
             description="A macro plays a sequence of button presses. Assign it on the Buttons page (pick a ▶ "
-                        "entry). One step per line: buttons joined with +, then how long to hold them in ms, "
-                        "e.g. “A+B 50”. Use “- 100” for a pause. Record captures what you press on the "
-                        "controller, with your timing.\n\nOnce: plays through once per press. While held: "
-                        "loops while you hold the button. Toggle loop: press to start looping, press again "
-                        "to stop.")
+                        "entry). One step per line: buttons joined with +, then how long to hold them in ms "
+                        "(or add s for seconds), e.g. “A+B 50” or “A 1.5s”. Use “- 100” for a pause. Record "
+                        "captures what you press on the controller, with your timing.\n\nOnce: plays through "
+                        "once per press. While held: loops while you hold the button. Toggle loop: press to "
+                        "start looping, press again to stop.")
         add = Gtk.Button(label="Add macro", valign=Gtk.Align.CENTER)
         add.add_css_class("suggested-action")
         add.connect("clicked", lambda *_: self.add_macro())
@@ -1027,14 +1182,31 @@ class Window(Adw.ApplicationWindow):
         self.macro_groups = []
         return self.macro_page
 
-    def rebuild_macros(self):
-        for g in self.macro_groups:
-            self.macro_page.remove(g)
-        self.macro_groups = []
-        self.recording_box = None
-        for name, m in (self.cfg.get("macros") or {}).items():
-            self.macro_groups.append(self.macro_group(name, m))
-            self.macro_page.add(self.macro_groups[-1])
+    def rebuild_macros(self, keep_drafts=None):
+        """Rebuild the macro editors from self.cfg. keep_drafts: an error message; editors whose text differs from
+        the config keep the user's text and show the error instead of losing it."""
+        drafts = {g.macro_name: g.get_text() for g in self.macro_groups} if keep_drafts else {}
+        was, self.loading = self.loading, True
+        try:
+            for g in self.macro_groups:
+                self.macro_page.remove(g)
+            self.macro_groups = []
+            macros = self.cfg.get("macros")
+            macros = macros if isinstance(macros, dict) else {}
+            for name, m in macros.items():
+                g = self.macro_group(name, m if isinstance(m, dict) else {})
+                self.macro_groups.append(g)
+                self.macro_page.add(g)
+                if name in drafts and drafts[name] != g.get_text():
+                    g.textview.get_buffer().set_text(drafts[name])  # re-checked; not saved while loading
+                    if not g.info.has_css_class("error"):  # (a mistake in the text itself is shown first)
+                        g.show_error(keep_drafts)
+        finally:
+            self.loading = was
+        # a recording keeps going across rebuilds, as long as its macro still exists
+        if self.recording and self.recording not in macros and not self._rec_busy:
+            self.stop_recording(keep=False)
+        self.sync_record_buttons()
 
     def macro_group(self, name, m):
         g = Adw.PreferencesGroup(title=GLib.markup_escape_text(name))
@@ -1053,22 +1225,28 @@ class Window(Adw.ApplicationWindow):
         mode_row.connect("notify::selected", mode_changed)
         g.add(mode_row)
         tv = Gtk.TextView(monospace=True, top_margin=8, bottom_margin=8, left_margin=10, right_margin=10)
-        tv.get_buffer().set_text(steps_to_text(m.get("steps")))
+        steps = m.get("steps")
+        tv.get_buffer().set_text(steps_to_text(steps if isinstance(steps, list) else []))
         sw = Gtk.ScrolledWindow(child=tv, min_content_height=120, margin_top=12)
         sw.add_css_class("card")
         g.add(sw)
-        info = Gtk.Label(xalign=0, margin_top=6)
+        info = Gtk.Label(xalign=0, margin_top=6, wrap=True)
         info.add_css_class("caption")
         g.add(info)
 
-        def check(save):
+        def get_text():
             buf = tv.get_buffer()
-            text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+            return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
+
+        def show_error(msg):
+            info.set_label(msg)
+            info.add_css_class("error")
+
+        def check(save):
             try:
-                steps = text_to_steps(g.macro_name, text)
+                steps = text_to_steps(g.macro_name, get_text())
             except ValueError as e:
-                info.set_label(str(e))
-                info.add_css_class("error")
+                show_error(str(e))
                 return
             info.remove_css_class("error")
             info.set_label(f"{len(steps)} steps, {sum(s['ms'] for s in steps)} ms total")
@@ -1077,12 +1255,12 @@ class Window(Adw.ApplicationWindow):
                 self.schedule_save(600)
         tv.get_buffer().connect("changed", lambda *_: check(True))
         check(False)
-        g.textview = tv
-        g.info = info
+        g.textview, g.info, g.get_text, g.show_error, g.check = tv, info, get_text, show_error, check
         btns = Gtk.Box(spacing=6, margin_top=6)
         rec = Gtk.Button(label="● Record")
-        rec.connect("clicked", lambda *_: self.toggle_record(g, rec))
+        rec.connect("clicked", lambda *_: self.toggle_record(g))
         btns.append(rec)
+        g.rec_btn = rec
         spacer = Gtk.Box(hexpand=True)
         btns.append(spacer)
         dl = Gtk.Button(label="Delete")
@@ -1128,43 +1306,91 @@ class Window(Adw.ApplicationWindow):
             self.toast(f"There's already a macro called “{new}”")
             return
         self.cfg["macros"] = {(new if k == old else k): v for k, v in ms.items()}
+        if self.recording == old:
+            self.recording = new
         self._retarget(lambda n: new if n == old else n)
         self._macros_changed()
 
     def delete_macro(self, name):
+        if self.recording == name and not self._rec_busy:
+            self.stop_recording(keep=False)
         self.cfg.get("macros", {}).pop(name, None)
         self._retarget(lambda n: None if n == name else n)
         self._macros_changed()
 
-    def toggle_record(self, g, btn):
-        if self.recording_box is g:
-            def stopped(j):
-                self.recording_box = None
-                btn.set_label("● Record")
-                btn.remove_css_class("destructive-action")
-                if j.get("ok") and j.get("steps"):
-                    g.textview.get_buffer().set_text(steps_to_text(j["steps"]))
-                else:
-                    self.toast(j.get("error") or "Nothing was pressed")
-            in_background(lambda: self.api.post("/api/macro", {"action": "stop"}), stopped)
+    def macro_group_named(self, name):
+        return next((g for g in self.macro_groups if g.macro_name == name), None)
+
+    def sync_record_buttons(self):
+        for g in self.macro_groups:
+            on = g.macro_name == self.recording
+            g.rec_btn.set_label("■ Stop" if on else "● Record")
+            (g.rec_btn.add_css_class if on else g.rec_btn.remove_css_class)("destructive-action")
+            if on:
+                g.info.remove_css_class("error")
+                g.info.set_label("Recording… press buttons on the controller (timing starts at your first press)")
+
+    def toggle_record(self, g):
+        if self._rec_busy:
             return
-        if self.recording_box:
+        if self.recording == g.macro_name:
+            self.stop_recording()
+        elif self.recording:
             self.toast("Already recording another macro")
-            return
+        else:
+            self.start_recording(g.macro_name)
+
+    def start_recording(self, name):
+        self._rec_busy = True
 
         def started(j):
-            if j.get("ok"):
-                self.recording_box = g
-                btn.set_label("■ Stop")
-                btn.add_css_class("destructive-action")
-                g.info.set_label("Recording… press buttons on the controller (timing starts at your first press)")
-        in_background(lambda: self.api.post("/api/macro", {"action": "start"}), started)
+            self._rec_busy = False
+            if not j.get("ok"):
+                self.toast(j.get("error") or "Couldn't start recording")
+                return
+            self.recording = name
+            if self.macro_group_named(name) is None:  # deleted or renamed while starting
+                self.stop_recording(keep=False)
+            self.sync_record_buttons()
+
+        def failed(e):
+            self._rec_busy = False
+            self.toast(f"Couldn't start recording: {e}")
+        in_background(lambda: self.api.post("/api/macro", {"action": "start"}), started, failed)
+
+    def stop_recording(self, keep=True):
+        """Stop the service's recorder. keep: put what was recorded into the macro's editor."""
+        name = self.recording
+        self._rec_busy = True
+
+        def stopped(j):
+            self._rec_busy = False
+            self.recording = None
+            self.sync_record_buttons()
+            if not keep:
+                return
+            g = self.macro_group_named(name)  # look it up again: the page may have been rebuilt meanwhile
+            if g is None:
+                return
+            if j.get("ok") and j.get("steps"):
+                g.textview.get_buffer().set_text(steps_to_text(j["steps"]))
+                return
+            g.check(False)
+            self.toast(j.get("error") or ("Nothing was pressed" if j.get("ok") else "Couldn't stop recording"))
+
+        def failed(e):
+            self._rec_busy = False
+            self.recording = None
+            self.sync_record_buttons()
+            self.toast(f"Couldn't stop recording: {e}")
+        in_background(lambda: self.api.post("/api/macro", {"action": "stop"}), stopped, failed)
 
     def update_recording(self, st):
         rec = (st.get("proc") or {}).get("recording")
-        if self.recording_box and rec:
-            self.recording_box.info.set_label(
-                f"Recording… {rec['steps']} steps so far" if rec.get("started")
+        g = self.macro_group_named(self.recording) if self.recording else None
+        if g and rec:
+            g.info.set_label(
+                f"Recording… {rec.get('steps', 0)} steps so far" if rec.get("started")
                 else "Recording… press buttons on the controller (timing starts at your first press)")
 
     # ------------------------------------------------------------------ Adapter page
@@ -1198,31 +1424,47 @@ class Window(Adw.ApplicationWindow):
         self.usb_rows = []
         return page
 
-    def rebuild_rules(self):
-        for r in self.rule_rows:
-            self.rules_group.remove(r)
-        self.rule_rows = []
-        for i, rule in enumerate(self.cfg.get("devices") or []):
-            self.rule_rows.append(self.rule_row(i, rule))
-            self.rules_group.add(self.rule_rows[-1])
-        ports = self.cfg.get("learned_ports") or []
-        self.ports_row.set_subtitle(", ".join(ports) or "none yet")
+    def rebuild_rules(self, expanded=None):
+        """expanded: indexes of rules to show expanded; by default the ones expanded now stay expanded."""
+        if expanded is None:
+            expanded = {i for i, r in enumerate(self.rule_rows) if r.get_expanded()}
+        was, self.loading = self.loading, True
+        try:
+            for r in self.rule_rows:
+                self.rules_group.remove(r)
+            self.rule_rows = []
+            devices = self.cfg.get("devices")
+            for i, rule in enumerate(devices if isinstance(devices, list) else []):
+                row = self.rule_row(i, rule if isinstance(rule, dict) else {})
+                row.set_expanded(i in expanded)
+                self.rule_rows.append(row)
+                self.rules_group.add(row)
+            ports = self.cfg.get("learned_ports")
+            ports = [str(p) for p in ports] if isinstance(ports, list) else []
+            self.ports_row.set_subtitle(GLib.markup_escape_text(", ".join(ports) or "none yet"))
+        finally:
+            self.loading = was
+
+    @staticmethod
+    def rule_titles(ex, rule):
+        ex.set_title(GLib.markup_escape_text(str(rule.get("name") or "(unnamed)")))
+        ex.set_subtitle(GLib.markup_escape_text(f"{rule.get('vid')}:{rule.get('pid')} · {rule.get('kind', 'auto')}"))
 
     def rule_row(self, i, rule):
-        ex = Adw.ExpanderRow(title=GLib.markup_escape_text(rule.get("name") or "(unnamed)"),
-                             subtitle=f"{rule.get('vid')}:{rule.get('pid')} · {rule.get('kind', 'auto')}")
-        sw = Gtk.Switch(active=rule.get("enabled", True), valign=Gtk.Align.CENTER)
+        ex = Adw.ExpanderRow()
+        self.rule_titles(ex, rule)
+        sw = Gtk.Switch(active=bool(rule.get("enabled", True)), valign=Gtk.Align.CENTER)
         sw.connect("notify::active", lambda s, _p: self.edit_rule(i, "enabled", s.get_active()))
         ex.add_suffix(sw)
         for key, title in (("name", "Name"), ("vid", "Vendor ID (hex)"), ("pid", "Product ID (hex)")):
             e = Adw.EntryRow(title=title, text=str(rule.get(key) or ""), show_apply_button=True)
             e.connect("apply", lambda r, k=key: self.edit_rule(i, k, r.get_text().strip().lower() if k != "name"
-                                                               else r.get_text().strip(), rebuild=True))
+                                                               else r.get_text().strip()))
             ex.add_row(e)
         kinds = ["switch", "xinput", "auto"]
         kr = Adw.ComboRow(title="Mode", model=Gtk.StringList.new(kinds))
         kr.set_selected(kinds.index(rule.get("kind", "auto")) if rule.get("kind") in kinds else 2)
-        kr.connect("notify::selected", lambda r, _p: self.edit_rule(i, "kind", kinds[r.get_selected()], rebuild=True))
+        kr.connect("notify::selected", lambda r, _p: self.edit_rule(i, "kind", kinds[r.get_selected()]))
         ex.add_row(kr)
         lp = Adw.SwitchRow(title="Known port only", active=bool(rule.get("learned_port_only")))
         lp.connect("notify::active", lambda r, _p: self.edit_rule(i, "learned_port_only", r.get_active()))
@@ -1233,28 +1475,23 @@ class Window(Adw.ApplicationWindow):
         ex.add_row(dr)
         return ex
 
-    def edit_rule(self, i, key, value, rebuild=False):
+    def edit_rule(self, i, key, value):
         if self.loading:
             return
-        self.cfg["devices"][i][key] = value
-        if rebuild:
-            self.loading = True
-            self.rebuild_rules()
-            self.loading = False
+        rule = self.cfg["devices"][i]
+        rule[key] = value
+        self.rule_titles(self.rule_rows[i], rule)  # update in place, so the row stays open
         self.schedule_save(0)
 
     def delete_rule(self, i):
         self.cfg["devices"].pop(i)
-        self.loading = True
-        self.rebuild_rules()
-        self.loading = False
+        open_ = {j if j < i else j - 1 for j, r in enumerate(self.rule_rows) if r.get_expanded() and j != i}
+        self.rebuild_rules(open_)
         self.schedule_save(0)
 
     def add_rule(self, rule):
         self.cfg.setdefault("devices", []).append(rule)
-        self.loading = True
         self.rebuild_rules()
-        self.loading = False
         self.rule_rows[-1].set_expanded(True)
         self.schedule_save(0)
         self.toast(f"Rule added: {rule['name']}")
@@ -1302,7 +1539,7 @@ class Window(Adw.ApplicationWindow):
                 buf.set_text(text)
                 if at_end:
                     GLib.idle_add(lambda: adj.set_value(adj.get_upper()) or False)
-        in_background(lambda: self.api.get("/api/log"), got)
+        in_background(lambda: self.api.get("/api/log"), got, lambda e: None)  # offline shows the banner
 
 
 class App(Adw.Application):

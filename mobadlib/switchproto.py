@@ -67,8 +67,8 @@ class StickCal:
     def normalize(self, x, y):
         dx = x - self.xc
         dy = y - self.yc
-        fx = dx / (self.xmax if dx > 0 else self.xmin)
-        fy = dy / (self.ymax if dy > 0 else self.ymin)
+        fx = dx / max(1, self.xmax if dx > 0 else self.xmin)
+        fy = dy / max(1, self.ymax if dy > 0 else self.ymin)
         return clamp(fx, -1.0, 1.0), clamp(fy, -1.0, 1.0)
 
     def to_dict(self):

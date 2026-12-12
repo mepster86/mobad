@@ -31,8 +31,14 @@ def _busctl(*args, timeout=3):
     return r.stdout
 
 
-def _prop(path, name):
-    return json.loads(_busctl("get-property", "--json=short", BUS, path, COMPOSITE, name))["data"]
+def _prop(path, name, default=None):
+    data = json.loads(_busctl("get-property", "--json=short", BUS, path, COMPOSITE, name)).get("data")
+    return default if data is None else data
+
+
+def forget():
+    """Drop remembered set-up timestamps (call when InputPlumber is gone or restarting: device paths get reused)."""
+    _first_seen.clear()
 
 
 def our_event_nodes():
@@ -63,25 +69,30 @@ def release(log):
     """
     ours = our_event_nodes()
     if not ours:
+        forget()
         return 0
-    paths = [p for p in _busctl("tree", "--list", BUS).split()
-             if p.rsplit("/", 1)[-1].startswith("CompositeDevice")]
+    try:
+        paths = [p for p in _busctl("tree", "--list", BUS).split()
+                 if p.rsplit("/", 1)[-1].startswith("CompositeDevice")]
+    except (OSError, subprocess.SubprocessError):
+        forget()
+        raise
     for gone in set(_first_seen) - set(paths):
         _first_seen.pop(gone, None)
     stopped = 0
     for path in paths:
         try:
-            sources = {s.replace("evdev://", "/dev/input/") for s in _prop(path, "SourceDevicePaths")}
+            sources = {str(s).replace("evdev://", "/dev/input/") for s in _prop(path, "SourceDevicePaths", [])}
             if not sources & ours:
                 continue
-            targets = _prop(path, "TargetDevices")
+            targets = [str(t) for t in _prop(path, "TargetDevices", [])]
             seen = _first_seen.setdefault(path, time.monotonic())
             ready = any(t.rsplit("/", 1)[-1].startswith("gamepad") for t in targets)
             if not ready and time.monotonic() - seen < SETUP_GRACE:
                 continue  # still being set up; stop it on a later pass
-            name = _prop(path, "Name")
+            name = _prop(path, "Name", path.rsplit("/", 1)[-1])
             _busctl("call", BUS, path, COMPOSITE, "Stop")
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             continue  # it went away, or InputPlumber is busy: try again next pass
         _first_seen.pop(path, None)
         stopped += 1

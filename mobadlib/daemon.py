@@ -8,18 +8,23 @@ import time
 
 from . import usb
 from .backends import SimulatedBackend, SwitchUsbBackend, XInputUsbBackend
-from .config import PROFILE_KEYS, Config
+from .config import DEFAULTS, PROFILE_KEYS, Config
 from .linux import UeventMonitor
 from .state import CalibrationWizard, PadState, Processor
 from .switchproto import scale_rumble, NEUTRAL_RUMBLE8
 
 
+class ProfileConflict(ValueError):
+    """A settings save was made for a profile that is no longer the active one."""
+
+
 class Manager:
     def __init__(self, config_path, simulate=False, no_virtual=False):
-        self.cfg = Config(config_path)
+        self.logs = collections.deque(maxlen=300)
+        self.cfg = Config(config_path, log=self.log)
+        self.cfg_lock = self.cfg.lock  # held for every read-modify-write of the settings
         self.simulate = simulate
         self.no_virtual = no_virtual
-        self.logs = collections.deque(maxlen=300)
         self.lock = threading.RLock()
         self.backend = None
         self.virtual = None
@@ -35,6 +40,7 @@ class Manager:
         self.virtual_error = None
         self.leds_from_host = None
         self._hotkey_prev = frozenset()
+        self._refused = set()
         self.proc_lock = threading.Lock()
         self._last_proc = 0.0
 
@@ -83,6 +89,7 @@ class Manager:
                 present = inputplumber.available()
                 next_check = now + 30
             if not present:
+                inputplumber.forget()
                 continue
             try:
                 inputplumber.release(self.log)
@@ -164,6 +171,12 @@ class Manager:
                 rule = next((r for r in self.cfg.get("devices", []) if self._rule_matches(r, dev)), None)
                 if not rule:
                     continue
+                if any(i.cls == 0x03 and i.subclass == 0x01 for i in dev.interfaces):
+                    # a keyboard or mouse (HID boot interface): never take one away from its driver
+                    if dev.sysname not in self._refused:
+                        self._refused.add(dev.sysname)
+                        self.log(f"Not claiming {dev.ids} on port {dev.sysname}: it is a keyboard or mouse")
+                    continue
                 kind = self._kind_for(rule, dev)
                 if kind == "xinput":
                     limit = int(self.cfg.get("xinput_recovery_resets", 2))
@@ -182,10 +195,12 @@ class Manager:
                 else:
                     self.xinput_resets[dev.sysname] = 0
                     self.backend = SwitchUsbBackend(dev, self.on_state, self.log, self.cfg)
-                    ports = self.cfg.data.setdefault("learned_ports", [])
-                    if dev.sysname not in ports:
-                        ports.append(dev.sysname)
-                        self.cfg.save()
+                    with self.cfg_lock:
+                        ports = self.cfg.data.setdefault("learned_ports", [])
+                        if dev.sysname not in ports:
+                            ports.append(dev.sysname)
+                            del ports[:-32]  # bounded, like validate() expects
+                            self.cfg.save()
                 self.log(f"Found {rule.get('name', dev.ids)} ({dev.ids}) on port {dev.sysname}")
                 self.backend.start()
                 self.backend_gone_at = None
@@ -285,9 +300,13 @@ class Manager:
         return json.loads(json.dumps({k: self.cfg.data[k] for k in PROFILE_KEYS if k in self.cfg.data}))
 
     def profile(self, action, name, rename_to=None):
-        name = (name or "").strip()
+        name = (name or "").strip() if isinstance(name, str) else ""
         if not name:
             raise ValueError("Profile name is empty")
+        with self.cfg_lock:
+            return self._profile(action, name, rename_to)
+
+    def _profile(self, action, name, rename_to):
         d = json.loads(json.dumps(self.cfg.data))
         profs = d.setdefault("profiles", {})
         cur = d.get("active_profile", "Default")
@@ -295,7 +314,8 @@ class Manager:
         if action == "switch":
             if name not in profs:
                 raise ValueError(f"No profile named {name}")
-            d.update(json.loads(json.dumps(profs[name])))
+            # a profile saved before a setting existed gets that setting's default, not the last profile's
+            d.update(json.loads(json.dumps({k: profs[name].get(k, DEFAULTS[k]) for k in PROFILE_KEYS})))
             d["active_profile"] = name
             self.log(f"Profile: {name}")
         elif action == "save_as":  # copy the current settings into a new profile and make it active
@@ -303,7 +323,9 @@ class Manager:
             d["active_profile"] = name
             self.log(f"Profile '{name}' created")
         elif action == "rename":
-            new = (rename_to or "").strip()
+            if name not in profs:
+                raise ValueError(f"No profile named {name}")
+            new = (rename_to or "").strip() if isinstance(rename_to, str) else ""
             if not new or new in profs:
                 raise ValueError("Pick a new, unused name")
             profs = {(new if k == name else k): v for k, v in profs.items()}
@@ -311,12 +333,14 @@ class Manager:
             if cur == name:
                 d["active_profile"] = new
         elif action == "delete":
+            if name not in profs:
+                raise ValueError(f"No profile named {name}")
             if len(profs) < 2:
                 raise ValueError("Can't delete the only profile")
-            profs.pop(name, None)
+            profs.pop(name)
             if cur == name:
                 nxt = next(iter(profs))
-                d.update(json.loads(json.dumps(profs[nxt])))
+                d.update(json.loads(json.dumps({k: profs[nxt].get(k, DEFAULTS[k]) for k in PROFILE_KEYS})))
                 d["active_profile"] = nxt
             self.log(f"Profile '{name}' deleted")
         else:
@@ -347,18 +371,30 @@ class Manager:
             "profiles": self.profile_names(),
         }
 
-    def apply_config(self, new):
-        old_output = self.cfg.get("output")
-        new = dict(new)
-        # The top-level settings are the active profile: keep its stored copy in step
-        profs = dict(new.get("profiles", self.cfg.get("profiles")) or {})
-        act = new.get("active_profile", self.cfg.get("active_profile", "Default"))
-        merged = {**self.cfg.data, **new}
-        profs[act] = json.loads(json.dumps({k: merged[k] for k in PROFILE_KEYS if k in merged}))
-        new["profiles"] = profs
-        self.cfg.replace(new)
-        with self.proc_lock:
-            self.processor.update(self.cfg)
+    def apply_config(self, new, from_api=False):
+        """Validate, save and apply settings. `from_api`: a save from the app, which can't change profiles
+        (that goes through profile()) and is refused if it was made for a profile that is no longer active."""
+        if not isinstance(new, dict):
+            raise ValueError("settings must be an object")
+        with self.cfg_lock:
+            old_output = self.cfg.get("output")
+            new = dict(new)
+            cur = self.cfg.get("active_profile", "Default")
+            if from_api:
+                new.pop("profiles", None)
+                if new.get("active_profile", cur) != cur:
+                    raise ProfileConflict(f"The active profile changed to {cur} - reload and try again")
+            # The top-level settings are the active profile: keep its stored copy in step
+            profs = dict(new.get("profiles", self.cfg.get("profiles")) or {})
+            act = new.get("active_profile", cur)
+            merged = {**self.cfg.data, **new}
+            profs[act] = json.loads(json.dumps({k: merged[k] for k in PROFILE_KEYS if k in merged}))
+            new["profiles"] = profs
+            full = self.cfg.prepare(new)
+            Processor(full).apply(PadState(raw_l=(2048, 2048), raw_r=(2048, 2048), imu=bytes(36)))  # dry run
+            self.cfg.commit(full)
+            with self.proc_lock:
+                self.processor.update(self.cfg)
         self.log("Settings saved")
         if self.cfg.get("output") != old_output:
             self.rebuild_virtual()
@@ -383,18 +419,18 @@ class Manager:
         if action == "start":
             w.start()
         elif action == "next":
+            if w.stage == "idle":
+                raise ValueError("Calibration isn't running")
             stage = w.next()
             if stage == "idle" and w.result:
-                d = json.loads(json.dumps(self.cfg.data))
-                d["calibration"] = w.result
-                self.apply_config(d)
+                result, w.result = w.result, None
+                self.apply_config({"calibration": result})
                 self.log("Stick calibration saved")
         elif action == "cancel":
             w.cancel()
         elif action == "reset":
-            d = json.loads(json.dumps(self.cfg.data))
-            d["calibration"] = {"left": None, "right": None}
-            self.apply_config(d)
+            w.cancel()
+            self.apply_config({"calibration": {"left": None, "right": None}})
             self.log("Stick calibration reset to the controller's own")
         return w.status()
 

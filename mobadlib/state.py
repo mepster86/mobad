@@ -72,6 +72,7 @@ class Processor:
         self.toggle = {b for b in (cfg.get("toggle") or []) if b in ALL_BUTTONS}
         # shift layer: while shift["button"] is held, other buttons use shift["map"]
         sh = cfg.get("shift") or {}
+        old_shift = getattr(self, "shift_btn", "")
         self.shift_btn = sh.get("button") if sh.get("button") in ALL_BUTTONS else ""
         self.shift_map = {k: v for k, v in (sh.get("map") or {}).items() if k in ALL_BUTTONS}
         self.shift_tap = bool(sh.get("tap_passes", True))
@@ -81,9 +82,10 @@ class Processor:
         self._prev_phys = getattr(self, "_prev_phys", frozenset())
         self._running = {k: v for k, v in getattr(self, "_running", {}).items() if k in self.macros}
         self._macro_prev = getattr(self, "_macro_prev", set())
-        self._shift_held = getattr(self, "_shift_held", False)
-        self._shift_used = getattr(self, "_shift_used", False)
-        self._tap_until = getattr(self, "_tap_until", 0.0)
+        same_shift = self.shift_btn == old_shift  # a new shift button starts fresh: no phantom tap
+        self._shift_held = getattr(self, "_shift_held", False) and same_shift
+        self._shift_used = getattr(self, "_shift_used", False) and same_shift
+        self._tap_until = getattr(self, "_tap_until", 0.0) if same_shift else 0.0
         self._rec = getattr(self, "_rec", None)
 
     def _stick(self, side, x, y, raw, cal):
@@ -100,6 +102,8 @@ class Processor:
     def _imu(self, imu):
         if not self.gyro or not imu:
             return None
+        if len(imu) < 36:
+            return imu
         if self.gyro_scale == 1.0 and not self.gyro_dz:
             return imu
         import struct
@@ -140,8 +144,9 @@ class Processor:
             rec["t"], rec["last"] = now, phys
 
     def busy(self):
-        """True while output changes over time without new input (macros, shift tap)."""
-        return bool(self._running) or time.monotonic() < self._tap_until
+        """True while output changes over time without new input (macros, shift tap, held turbo)."""
+        return (bool(self._running) or time.monotonic() < self._tap_until
+                or bool(self.turbo & self._prev_phys))
 
     def status(self):
         return {"latched": sorted(self._latched), "macros_running": sorted(self._running),
@@ -186,12 +191,14 @@ class Processor:
     def apply(self, st: PadState) -> PadState:
         now = time.monotonic()
         phys = frozenset(st.buttons)
-        self._record(phys, now)
         # toggle buttons latch on each fresh press
         for b in self.toggle & (phys - self._prev_phys):
             self._latched ^= {b}
         self._prev_phys = phys
         held = (set(phys) - self.toggle) | self._latched
+        # turbo works on physical buttons (like toggle): a held turbo button is released every other phase
+        if self.turbo and int(now * self.turbo_hz * 2) % 2:
+            held -= self.turbo
         # shift layer
         shift_on = bool(self.shift_btn) and self.shift_btn in held
         if shift_on:
@@ -216,11 +223,8 @@ class Processor:
                 macro_held.add(target[6:])
             else:
                 btn.add(target)
+        self._record(frozenset(btn), now)  # record what games would see (after remap / shift), minus macros
         btn |= self._macro_buttons(macro_held, now)
-        if self.turbo:
-            phase = int(time.monotonic() * self.turbo_hz * 2) % 2
-            if phase:
-                btn -= self.turbo
         lx, ly = self._stick("left", st.lx, st.ly, st.raw_l, self.cal_l)
         rx, ry = self._stick("right", st.rx, st.ry, st.raw_r, self.cal_r)
         return replace(st, buttons=frozenset(btn), lx=lx, ly=ly, rx=rx, ry=ry,

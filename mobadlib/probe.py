@@ -4,7 +4,9 @@ Run with the service stopped. It watches USB plug events (so the D1's mode flips
 then claims the adapter, tries the Switch handshake and dumps raw reports to a text file.
 """
 import json
+import os
 import subprocess
+import tempfile
 import time
 
 from . import usb
@@ -55,11 +57,13 @@ def run(seconds=20, out_path=None, vid=None, pid=None):
 
     target = None
     for d in now:
-        if vid is not None and (d.vid, d.pid) == (vid, pid):
-            target = d
+        if vid is not None and d.vid == vid and (pid is None or d.pid == pid):
+            target = target or d
         elif vid is None and (d.vid, d.pid) in ((0x057E, 0x2009), (0x045E, 0x028E)):
             target = target or d
-    if not target:
+    if not target and vid is not None:
+        say("\nNo USB device matches %04x:%s." % (vid, "%04x" % pid if pid is not None else "*"))
+    elif not target:
         say("\nNo D1 found (looked for 057e:2009 / 045e:028e). Pass --vid/--pid to probe another device.")
     else:
         say(f"\n== Probing {target.ids} on port {target.sysname} ==")
@@ -87,8 +91,17 @@ def run(seconds=20, out_path=None, vid=None, pid=None):
         for t, r in raw:
             say("  %7.3f %s" % (t - t_first, _hex(r)))
 
-    out_path = out_path or time.strftime("/tmp/mobad-probe-%Y%m%d-%H%M%S.txt")
-    with open(out_path, "w") as f:
-        f.write("\n".join(lines) + "\n")
+    text = "\n".join(lines) + "\n"
+    if out_path:
+        with open(out_path, "w") as f:
+            f.write(text)
+    else:
+        # Runs as root in a world-writable folder: create a new file under a random name, never reuse or
+        # follow an existing one (mkstemp uses O_CREAT|O_EXCL|O_NOFOLLOW), and make it readable for the user.
+        fd, out_path = tempfile.mkstemp(prefix=time.strftime("mobad-probe-%Y%m%d-%H%M%S-"), suffix=".txt",
+                                        dir="/tmp")
+        os.fchmod(fd, 0o644)
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
     print(f"\nSaved to {out_path}")
     return 0

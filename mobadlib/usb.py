@@ -204,7 +204,11 @@ class UsbHandle:
     def claim(self, ifno):
         self.detach_kernel_driver(ifno)
         n = ctypes.c_uint(ifno)
-        ioctl(self.fd, USBDEVFS_CLAIMINTERFACE, n)
+        try:
+            ioctl(self.fd, USBDEVFS_CLAIMINTERFACE, n)
+        except OSError:
+            self.attach_kernel_driver(ifno)  # don't leave the device without its driver
+            raise
         self.claimed.append(ifno)
 
     def read(self, ep, length, timeout_ms):

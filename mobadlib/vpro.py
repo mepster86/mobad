@@ -165,23 +165,29 @@ class VirtualPro:
                 continue
             if len(buf) < 4:
                 continue
-            typ = struct.unpack_from("<I", buf, 0)[0]
-            if typ == UHID_OUTPUT:
-                size = struct.unpack_from("<H", buf, 4 + 4096)[0]
-                self._on_output(buf[4:4 + size])
-            elif typ == UHID_SET_REPORT:
-                rid, rnum, rtype, size = struct.unpack_from("<IBBH", buf, 4)
-                self._on_output(buf[12:12 + size])
-                with self.wlock:
-                    os.write(self.fd, _pad(struct.pack("<IIH", UHID_SET_REPORT_REPLY, rid, 0)))
-            elif typ == UHID_GET_REPORT:
-                rid = struct.unpack_from("<I", buf, 4)[0]
-                with self.wlock:
-                    os.write(self.fd, _pad(struct.pack("<IIHH", UHID_GET_REPORT_REPLY, rid, 5, 0)))
-            elif typ == UHID_OPEN:
-                self.opened = True
-            elif typ == UHID_CLOSE:
-                self.opened = False
+            try:
+                self._handle_event(buf)
+            except Exception as e:  # noqa: BLE001 - one failed reply must not stop rumble/LEDs
+                self.log(f"Virtual controller event error: {e!r}")
+
+    def _handle_event(self, buf):
+        typ = struct.unpack_from("<I", buf, 0)[0]
+        if typ == UHID_OUTPUT:
+            size = struct.unpack_from("<H", buf, 4 + 4096)[0]
+            self._on_output(buf[4:4 + size])
+        elif typ == UHID_SET_REPORT:
+            rid, rnum, rtype, size = struct.unpack_from("<IBBH", buf, 4)
+            self._on_output(buf[12:12 + size])
+            with self.wlock:
+                os.write(self.fd, _pad(struct.pack("<IIH", UHID_SET_REPORT_REPLY, rid, 0)))
+        elif typ == UHID_GET_REPORT:
+            rid = struct.unpack_from("<I", buf, 4)[0]
+            with self.wlock:
+                os.write(self.fd, _pad(struct.pack("<IIHH", UHID_GET_REPORT_REPLY, rid, 5, 0)))
+        elif typ == UHID_OPEN:
+            self.opened = True
+        elif typ == UHID_CLOSE:
+            self.opened = False
 
     def _on_output(self, data):
         if not data:

@@ -3,7 +3,11 @@
 Drawn in the coordinates of a 1080x871 front photo of the controller, so positions match the real pad.
 """
 
+import math
+import re
+
 ACCENT = "#e6002d"
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 _BASE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 871">
 <defs>
@@ -110,10 +114,27 @@ _BASE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 871">
 </svg>"""
 
 
+def _num(v, lo, hi, default=0.0):
+    """v as a float clamped to lo..hi; anything unusable (None, NaN, text) becomes default."""
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    if math.isnan(v):
+        return default
+    return max(lo, min(hi, v))
+
+
+def _ids(names):
+    """Only names that are plain identifiers can go into the CSS (anything else could break the SVG)."""
+    return [b for b in (names or ()) if isinstance(b, str) and _IDENT.fullmatch(b)]
+
+
 def render(on=(), untested=(), sticks=(0, 0, 0, 0), leds=0, battery=None, charging=False):
     """on: buttons drawn pressed; untested: buttons drawn with a dashed outline; sticks: -1..1 (y up)."""
+    on = _ids(on)
     css = []
-    for b in untested:
+    for b in _ids(untested):
         if b not in on:
             css.append(f"#k_{b}{{stroke:#e2a93b;stroke-dasharray:9 6;stroke-width:4}}")
     for b in on:
@@ -122,19 +143,21 @@ def render(on=(), untested=(), sticks=(0, 0, 0, 0), leds=0, battery=None, chargi
         else:
             css.append(f"#k_{b}{{fill:{ACCENT};stroke:#a30020}}"
                        f"#t_{b}{{fill:#ffffff;stroke:#ffffff}}")
+    leds = int(_num(leds, 0, 255))
     for i in range(4):
         if leds & (1 << i) or leds & (16 << i):
             css.append(f"#led{i}{{stroke:#35c26b}}")
     batt = ""
     if battery is not None:
-        p = max(0.0, min(1.0, battery / 8))
+        p = _num(battery, 0, 8) / 8
         col = "#e5484d" if p < .25 else "#e2a93b" if p < .5 else "#35c26b"
         txt = f"{round(p * 100)}%" + (" ⚡" if charging else "")
         batt = (f'<rect x="510" y="164" width="54" height="24" rx="5" fill="none" stroke="#9aa1ad" stroke-width="2.5"/>'
                 f'<rect x="564" y="171" width="5" height="10" rx="2" fill="#9aa1ad"/>'
                 f'<rect x="514" y="168" width="{46 * p:.1f}" height="16" rx="3" fill="{col}"/>'
                 f'<text class="lbl s" x="540" y="212">{txt}</text>')
-    lx, ly, rx, ry = sticks
+    sticks = list(sticks or ())[:4]
+    lx, ly, rx, ry = [_num(v, -1.0, 1.0) for v in sticks + [0] * (4 - len(sticks))]
     return (_BASE.replace("@DYNAMIC@", "".join(css)).replace("@BATTERY@", batt)
             .replace("@LX@", f"{lx * 18:.1f}").replace("@LY@", f"{-ly * 18:.1f}")
             .replace("@RX@", f"{rx * 18:.1f}").replace("@RY@", f"{-ry * 18:.1f}"))

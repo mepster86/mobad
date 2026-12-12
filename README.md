@@ -88,9 +88,9 @@ sudo mobad probe          # re-plug the D1 and turn the controller on while it w
 sudo systemctl start mobad
 ```
 
-This writes `/tmp/mobad-probe-*.txt`, which shows exactly how the D1 enumerates, whether it changes
-modes, and its raw reports. You can also go to the **Adapter** tab, press Refresh with the D1
-plugged in, and press **Use** on its row to add a rule.
+This writes a new `/tmp/mobad-probe-*.txt` (the exact name is printed at the end), which shows
+exactly how the D1 enumerates, whether it changes modes, and its raw reports. You can also go to the
+**Adapter** tab, press Refresh with the D1 plugged in, and press **Use** on its row to add a rule.
 
 ## Settings worth knowing
 
@@ -102,7 +102,21 @@ plugged in, and press **Use** on its row to add a rule.
 | Sticks → Calibrate | Two-step wizard (centre, then rotate). Overrides the controller's own calibration |
 
 The config is stored in `/etc/mobad/config.json`. The service owns it; the app changes it through
-the service.
+the service. Invalid settings are rejected, and the file keeps its last good values. If the file
+itself is damaged, the service moves it aside to `config.json.bad-<date>` and starts with the
+defaults.
+
+## Security
+
+- The service runs as **root**, because it has to take the D1 away from the kernel and create
+  virtual controllers. The systemd unit sandboxes it (read-only system, no access to home folders,
+  network limited to this machine).
+- Its JSON API listens only on `127.0.0.1` and has **no password**. Any program running on your PC
+  can read and change mobad's settings through it, including Flatpak apps, which share the host
+  network by default. It can't be reached from other computers.
+- Web pages can't use it: the service checks the `Host` header and requires a custom header on every
+  change, which a browser won't send for another site.
+- mobad never claims keyboards or mice.
 
 ## Known issues
 
@@ -136,6 +150,7 @@ in testing, so that's unconfirmed. If you get Switch mode, please open an issue 
 
 ```
 mobad.py               CLI: run | probe | status | ui
+mobadlib/__init__.py   Package marker
 mobadlib/usb.py        usbfs access (claim, interrupt transfers, reset)
 mobadlib/switchproto.py Pro Controller protocol, calibration, HD rumble, SPI flash image
 mobadlib/backends.py   D1 Switch-mode backend (handshake, watchdog), XInput fallback, simulator
@@ -145,9 +160,19 @@ mobadlib/daemon.py     Device discovery and virtual pad lifecycle
 mobadlib/web.py        Local JSON API used by the app
 mobadlib/state.py      Remap, shift layer, toggles, macros, sticks and gyro processing
 mobadlib/config.py     Settings file, defaults, validation, profiles
+mobadlib/linux.py      Kernel interfaces (ioctl numbers, uevent netlink monitor)
+mobadlib/inputplumber.py Keeps InputPlumber off mobad's virtual pad (over D-Bus, via busctl)
+mobadlib/probe.py      `mobad probe` diagnostics
 mobadlib/gui.py        Settings app (GTK4 / libadwaita)
 mobadlib/padsvg.py     The controller picture
-packaging/             systemd unit, udev rule, desktop entry
+packaging/mobad.service systemd unit (sandboxed)
+packaging/71-mobad.rules udev rule (keeps other programs off the D1's raw HID node)
+packaging/io.github.mobad.Mobad.desktop App menu entry
+install.sh             Installs into /usr/local and /etc (asks for sudo)
+uninstall.sh           Removes it again (keeps /etc/mobad)
+LICENSE                MIT license
+docs/screenshots/      Screenshots used in this README
+Chitu2-Pro-HD.png      Photo of the controller
 ```
 
 To try the app without hardware, run a simulated service on a spare port and point the app at it:

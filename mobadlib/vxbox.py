@@ -211,7 +211,10 @@ class VirtualXbox:
                     continue
                 for off in range(0, len(data) - EVENT_SIZE + 1, EVENT_SIZE):
                     _, _, typ, code, value = struct.unpack_from(EVENT_FMT, data, off)
-                    self._handle(typ, code, value)
+                    try:
+                        self._handle(typ, code, value)
+                    except Exception as e:  # noqa: BLE001 - keep force feedback working after one error
+                        self.log(f"Force feedback error: {e!r}")
             # expire timed effects
             if self.playing or active_before:
                 self._apply_rumble()

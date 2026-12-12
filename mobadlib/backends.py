@@ -39,6 +39,16 @@ class Backend(threading.Thread):
             self.rate = self._rate_n / (now - self._rate_t)
             self._rate_t, self._rate_n = now, 0
 
+    def _deliver(self, st):
+        """Hand a state to the service; a processing error is logged (once a second) instead of killing the reader."""
+        try:
+            self.on_state(st)
+        except Exception as e:  # noqa: BLE001
+            now = time.monotonic()
+            if now - getattr(self, "_err_t", 0) > 1.0:
+                self._err_t = now
+                self.log(f"Error processing input: {e!r}")
+
     def controller_active(self, window=1.0):
         return time.monotonic() - self.last_input < window
 
@@ -126,7 +136,10 @@ class SwitchUsbBackend(Backend):
                 data = self.h.read(self.ep_in.address, self.in_size, 200)
             except OSError as e:
                 if e.errno == errno.EPIPE:
-                    self.h.clear_halt(self.ep_in.address)
+                    try:
+                        self.h.clear_halt(self.ep_in.address)
+                    except OSError:
+                        time.sleep(0.05)
                     continue
                 if e.errno in GONE_ERRNOS or e.errno == errno.EPROTO:
                     self.log(f"Adapter went away ({e.strerror})")
@@ -138,7 +151,10 @@ class SwitchUsbBackend(Backend):
                 continue
             if not data:
                 continue
-            self._on_report(data)
+            try:
+                self._on_report(data)
+            except Exception as e:  # noqa: BLE001 - a bad report must not stop input
+                self.log(f"Bad report from adapter: {e!r}")
 
     def _on_report(self, r):
         rid = r[0]
@@ -159,7 +175,7 @@ class SwitchUsbBackend(Backend):
                 self.need_init.set()
             lx, ly = self.cal_l.normalize(*p["raw_l"])
             rx, ry = self.cal_r.normalize(*p["raw_r"])
-            self.on_state(PadState(buttons=frozenset(p["buttons"]), lx=lx, ly=ly, rx=rx, ry=ry,
+            self._deliver(PadState(buttons=frozenset(p["buttons"]), lx=lx, ly=ly, rx=rx, ry=ry,
                                    raw_l=p["raw_l"], raw_r=p["raw_r"], imu=p["imu"],
                                    battery=p["battery"], charging=p["charging"]))
             return
@@ -173,7 +189,7 @@ class SwitchUsbBackend(Backend):
                 self.log("Controller input started (simple HID mode, switching to full mode)")
                 self.need_init.set()
             lx, ly, rx, ry = p["sticks"]
-            self.on_state(PadState(buttons=frozenset(p["buttons"]), lx=lx, ly=ly, rx=rx, ry=ry))
+            self._deliver(PadState(buttons=frozenset(p["buttons"]), lx=lx, ly=ly, rx=rx, ry=ry))
 
     # ---- commands
     def _drain(self):
@@ -186,7 +202,12 @@ class SwitchUsbBackend(Backend):
     def usb_command(self, cmd, wait=True, timeout=0.3):
         with self.cmd_lock:
             self._drain()
-            self._write(sp.usb_cmd(cmd))
+            try:
+                self._write(sp.usb_cmd(cmd))
+            except OSError as e:
+                if e.errno in GONE_ERRNOS:
+                    raise
+                return None
             if not wait:
                 return True
             end = time.monotonic() + timeout
@@ -204,7 +225,12 @@ class SwitchUsbBackend(Backend):
             with self.cmd_lock:
                 self._drain()
                 self.counter = (self.counter + 1) & 0x0F
-                self._write(sp.subcmd_packet(self.counter, sc, args))
+                try:
+                    self._write(sp.subcmd_packet(self.counter, sc, args))
+                except OSError as e:
+                    if e.errno in GONE_ERRNOS:
+                        raise
+                    continue
                 end = time.monotonic() + timeout
                 while time.monotonic() < end:
                     try:
@@ -321,6 +347,21 @@ class SwitchUsbBackend(Backend):
             if self.h:
                 self.h.close()
             return
+        try:
+            self._main()
+        except Exception as e:  # noqa: BLE001 - USB errors end this backend cleanly; scan() starts a new one
+            self.log(f"Adapter error: {e!r}")
+        finally:
+            self.alive = False
+            self.stop_evt.set()
+            try:
+                self._write(sp.rumble_packet(0, sp.NEUTRAL_RUMBLE8))
+            except OSError:
+                pass
+            self.h.close(reattach=True)
+            self.log("Released adapter")
+
+    def _main(self):
         threading.Thread(target=self._reader, daemon=True).start()
         threading.Thread(target=self._rumbler, daemon=True).start()
         self.status = "handshaking"
@@ -364,13 +405,6 @@ class SwitchUsbBackend(Backend):
                 self.log("Adapter stopped responding - resetting it on the USB bus")
                 self.h.reset()
                 stall_since = now
-        self.alive = False
-        try:
-            self._write(sp.rumble_packet(0, sp.NEUTRAL_RUMBLE8))
-        except OSError:
-            pass
-        self.h.close(reattach=True)
-        self.log("Released adapter")
 
 
 # ======================================================================= XInput fallback
@@ -433,6 +467,16 @@ class XInputUsbBackend(Backend):
             if self.h:
                 self.h.close()
             return
+        try:
+            self._main()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"Adapter error (XInput): {e!r}")
+        finally:
+            self.alive = False
+            self.rumble_simple(0, 0)
+            self.h.close(reattach=True)
+
+    def _main(self):
         self._write(bytes([0x01, 0x03, 0x06]))  # player 1 LED
         self.status = "connected (XInput mode)"
         while not self.stop_evt.is_set():
@@ -458,12 +502,9 @@ class XInputUsbBackend(Backend):
             if r[5] > 30:
                 btn.add("ZR")
             lx, ly, rx, ry = struct.unpack_from("<hhhh", r, 6)
-            self.on_state(PadState(buttons=frozenset(btn), lx=lx / 32767, ly=ly / 32767,
+            self._deliver(PadState(buttons=frozenset(btn), lx=lx / 32767, ly=ly / 32767,
                                    rx=rx / 32767, ry=ry / 32767))
             self.status = "connected (XInput mode)" if self.controller_active() else "waiting for controller"
-        self.alive = False
-        self.rumble_simple(0, 0)
-        self.h.close(reattach=True)
 
 
 # ======================================================================= Simulator (UI testing)
@@ -495,6 +536,6 @@ class SimulatedBackend(Backend):
             cal = sp.StickCal(2048, 2048, 1500, 1500, 1500, 1500)
             lx, ly = cal.normalize(*raw_l)
             rx, ry = cal.normalize(*raw_r)
-            self.on_state(PadState(buttons=btn, lx=lx, ly=ly, rx=rx, ry=ry, raw_l=raw_l, raw_r=raw_r,
+            self._deliver(PadState(buttons=btn, lx=lx, ly=ly, rx=rx, ry=ry, raw_l=raw_l, raw_r=raw_r,
                                    imu=imu, battery=6, charging=False))
         self.alive = False

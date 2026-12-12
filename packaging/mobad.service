@@ -2,15 +2,49 @@
 Description=mobad - Mobapad D1 adapter / Pro2-HD driver
 After=systemd-udevd.service
 Wants=systemd-udevd.service
+# Never give up restarting: a crash loop (e.g. a flaky adapter) must not leave the driver stopped for good.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-ExecStartPre=-/usr/sbin/modprobe uhid
-ExecStartPre=-/usr/sbin/modprobe uinput
+# '+' runs these outside the sandbox below (loading kernel modules needs full privileges).
+ExecStartPre=-+/usr/sbin/modprobe uhid
+ExecStartPre=-+/usr/sbin/modprobe uinput
 ExecStart=/usr/bin/python3 -I -u /usr/local/lib/mobad/mobad.py run
 Restart=always
 RestartSec=2
 Nice=-5
+
+# --- Sandboxing ---------------------------------------------------------------------------------
+# What the service needs: usbfs ioctls on /dev/bus/usb, /dev/uhid and /dev/uinput, kernel uevents
+# (netlink), reading /sys, the system D-Bus via `busctl` (unix socket), TCP on 127.0.0.1 for its
+# JSON API, and writing /etc/mobad (config saved as a temp file + rename in that folder).
+# Devices are deliberately not restricted (no PrivateDevices/DevicePolicy): the adapter's device node
+# changes on every re-plug. No MemoryDenyWriteExecute (Python's ctypes needs it off).
+#
+# The service and its children can't gain privileges through setuid binaries or file capabilities.
+NoNewPrivileges=yes
+# The whole filesystem is read-only to the service, except /dev, /proc, /sys and the paths below.
+ProtectSystem=strict
+# The settings folder (created by install.sh) stays writable.
+ReadWritePaths=/etc/mobad
+# Users' home folders are invisible to the service.
+ProtectHome=yes
+# The service gets its own empty /tmp and /var/tmp.
+PrivateTmp=yes
+# The cgroup tree is read-only.
+ProtectControlGroups=yes
+# /proc/sys and /sys are read-only (the service only reads sysfs).
+ProtectKernelTunables=yes
+# Only unix sockets (D-Bus), IPv4/IPv6 (the local API) and netlink (device plug events).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# IP traffic is only allowed to and from this machine (127.0.0.0/8 and ::1).
+IPAddressDeny=any
+IPAddressAllow=localhost
+# No realtime scheduling, no changing the execution domain, no creating setuid/setgid files.
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
 
 [Install]
 WantedBy=multi-user.target
